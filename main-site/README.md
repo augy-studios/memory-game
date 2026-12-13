@@ -9,13 +9,13 @@ the files are served as they are, and `api/` holds the serverless functions.
 | `404.html`, `404.css` | The template's not-found page, as it was. |
 | `sw.js` | Service worker: the offline shell, and the update bar's waiting worker. |
 | `manifest.json` | PWA manifest. |
-| `css/theme.css` | The uwuapps theme, verbatim from `uwuapps-theme.md`, time-based mode included. |
+| `css/theme.css` | The uwuapps theme, verbatim from `docs/uwuapps-theme.md`, time-based mode included. |
 | `css/style.css` | Layout, the cards, the tray. Fixed-meaning colours (card face, QR) are tokens at the top. |
 | `js/` | ES modules, below. |
-| `api/` | The API, below. |
+| `api/` | The API and the relay credentials, below. |
 | `tiles/` | The pictures, one folder per pack. |
 | `models/` | The 3D models for the food, pets and holiday packs, with each pack's texture. |
-| `vendor/` | three.js 0.186.1 (MIT) and PeerJS 1.5.4 (MIT), served from here so they are precached. |
+| `vendor/` | three.js 0.186.1 (MIT) and PeerJS 1.5.4 (MIT), served from here so they are precached. PeerJS's default TURN servers are taken out; see *Party games*. |
 | `fonts/` | Jua, self-hosted, with its licence. |
 | `images/` | Manifest screenshots. |
 
@@ -34,7 +34,7 @@ the API imports them, so the browser and the server always agree on a game.
 | `board3d.js` | The 3D board, with three.js. Loaded only when chosen. |
 | `game.js` | A solo game: start, play, pause, the result, submitting, seeds, resuming after a reload. |
 | `replay.js` | The instant replay, and sharing replays. |
-| `p2p.js` | Pairing over PeerJS, STUN only, verbatim from `STUN-p2p-spec.md`. |
+| `p2p.js` | Pairing over PeerJS, from `docs/STUN-p2p-spec.md`, with the TURN fallback of `docs/CFTURN-p2p-spec.md`. |
 | `party.js` | Party games on top of `p2p.js`: hosting, joining, the lobby, the game, the messages. |
 | `qr.js` | QR encoder for the join link, from uwuPromptr, so it works offline. |
 | `fullscreen.js` | Full screen, and the header turning into the Edge Tray. |
@@ -74,7 +74,7 @@ plays flat, and the new game card says so. Replays and party games follow
 the pack, so everyone sees a game in the view it was played in.
 
 **Full screen.** The first header button. The footer goes, the board grows,
-and the header's buttons become the Edge Tray (`edge-tray-spec.md`, as in
+and the header's buttons become the Edge Tray (`docs/edge-tray-spec.md`, as in
 sg-psi): a column top right that slides off the edge to an arrow tab. Whether
 it is open is remembered. Where the browser cannot go full screen, as Safari
 on iPhone, it fills the window instead.
@@ -145,16 +145,45 @@ runs the game with `rules.js` and sends each guest a snapshot 20 times a
 second, showing only the pictures on face-up cards and the seed only at the
 end. At the end everyone gets the replay, to watch or share.
 
-Pairing follows `STUN-p2p-spec.md`, the way uwuPromptr's remote pairs: STUN
-only, no TURN relay. **Everyone has to be on the same network**: the same
-wifi, or one device sharing a hotspot and the others joining it. Guest wifi
-that isolates devices will not work. A guest that drops rejoins its seat by
-itself; a host that reloads carries on with the same game and code. Party
-games never go on the leaderboard.
+Pairing follows `docs/STUN-p2p-spec.md` and `docs/CFTURN-p2p-spec.md`, the
+way uwuPromptr's remote pairs. The same wifi, or a hotspot from one device, is
+still the most reliable; different networks usually work through the relay. A
+guest that drops rejoins its seat by itself; a host that reloads carries on
+with the same game and code. Party games never go on the leaderboard.
+
+**Direct first, relay second.** A guest first tries for 15 seconds with STUN
+only, which works on the same wifi or a hotspot. If that cannot reach the
+host, it fetches TURN credentials from `/api/turn` and tries once more, for
+20 seconds, with Cloudflare's relay added. The screen says "Trying another
+route." meanwhile, and never shows the failure in between. After 5 seconds of
+a slow direct attempt the credentials are fetched ahead. A code that needed
+the relay is remembered for the tab (sessionStorage), so a reconnect goes
+straight to it. If the credentials cannot be had (403, 429, 503, offline),
+the guest shows the same "could not reach" message as without the relay. A
+wrong code or a broker error never touches the relay. The host is unchanged
+and stays STUN only; a relayed guest shows "Connected via relay." once
+connected. The relay carries DTLS encrypted packets: Cloudflare sees the IP
+addresses and how much passes, never the game. Credentials live only in
+memory, never in storage. No TURN URL is in the site's own files, and
+`scripts/check-turn.mjs` fails if one appears. That includes
+`vendor/peerjs/peerjs.min.js`: its default config named PeerJS's own public
+TURN servers, and they have been taken out by hand, leaving Google's STUN
+server. Do it again when updating PeerJS. Every peer passes its own list
+anyway, so the default is never used.
+
+To test the relay on purpose, `join` in `js/party.js` takes
+`{ forceRelay: true }`, which skips the direct attempt (it is not exported:
+call it from a debugger, or temporarily set `iceTransportPolicy: "relay"` in
+`config` for the relay attempt and never ship that). Then check the selected
+pair in `chrome://webrtc-internals` or `about:webrtc`: it should have a
+`relay` candidate.
 
 **Privacy:** in a party game each device learns the others' public IP
 addresses, as any peer-to-peer connection does, and PeerJS's broker sees
-peer ids and IP addresses, never the game. The privacy policy should say so.
+peer ids and IP addresses, never the game. When the relay is used,
+Cloudflare also sees the IP addresses and how much traffic passes, and a
+relayed guest's peers see a Cloudflare address instead of its own. The
+privacy policy should say so.
 
 ## Offline and updates
 
@@ -166,7 +195,7 @@ pairing a party need the network; nothing under `/api/` is ever cached.
 Analytics and ads are other sites and simply fail offline.
 
 A new service worker installs and waits. The update bar offers Reload or Not
-now, and nothing reloads until the player asks (`update-bar-spec.md`). Bump
+now, and nothing reloads until the player asks (`docs/update-bar-spec.md`). Bump
 `VERSION` in `sw.js` on every change to anything in this directory.
 
 ## API
@@ -179,6 +208,7 @@ now, and nothing reloads until the player asks (`update-bar-spec.md`). Bump
 | `GET /api/leaderboard` | `?board=best` (default) or `?board=total` | `board, entries`, cached 30 s |
 | `POST /api/replay/create` | `replay`, and `run_id, client_key` for a scored game | `id`, for `/r/<id>` |
 | `GET /api/replay` | `?id=<id>` | `id, kind, verified, created_at, replay`, cached a day |
+| `POST /api/turn` | `{}` | `iceServers, ttl`: Cloudflare TURN credentials for 4 hours |
 
 `log` is every card turned over, `[ms into the game, card]`. The score is
 never taken from the browser. Errors are `{ error, message? }`: `400` bad
@@ -186,6 +216,12 @@ input, `404` no such run for this browser, `409` already submitted or
 overlapping, `410` older than three hours, `422` a game real play could not
 have made (the reason goes to the logs, not the caller). There is no login
 and there are no rate limits.
+
+`/api/turn` answers only pages on this same site, plus any origin listed in
+`TURN_ALLOWED_ORIGINS`, and `403` to anything else. It answers `503` when
+switched off or not configured, and `502` when Cloudflare fails. It does not
+need Supabase. Its rate limit, 30 an address per minute, is a Vercel Firewall
+rule, set in the dashboard rather than in code: see the root README.
 
 ## Environment variables (Vercel)
 
@@ -196,3 +232,7 @@ deployments, since anything in this directory would otherwise be served.
 | --- | --- |
 | `SUPABASE_URL` | The shared uwuapps project. |
 | `SUPABASE_SERVICE_KEY` | Service role key. Server side only, never sent to a browser. |
+| `CF_TURN_KEY_ID` | Cloudflare TURN key ID. Without it, party games stay STUN only. |
+| `CF_TURN_API_TOKEN` | That key's API token. Server side only, never sent to a browser. |
+| `TURN_ALLOWED_ORIGINS` | Optional. Extra origins allowed to use `/api/turn`, comma separated. |
+| `TURN_DISABLED` | Optional. Any value switches the relay off, after a redeploy. |

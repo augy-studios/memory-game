@@ -1,7 +1,7 @@
 {
     "name": "Memory Game by UwU Apps",
     "short_name": "Memory Game",
-    "description": "Flip cards and find every pair, flat or in 3D. Race the clock, share seeds and replays, or play friends on the same wifi.",
+    "description": "Flip cards and find every pair, flat or in 3D. Race the clock, share seeds and replays, or play friends on their own devices.",
     "icons": [{
             "src": "/XMM-192.png",
             "type": "image/png",

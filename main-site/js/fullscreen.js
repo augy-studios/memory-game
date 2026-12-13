@@ -3,7 +3,7 @@
 // that; added to the home screen, the app is full screen already). Either
 // way the header and footer go, the board grows to the height of the
 // screen, and the header's buttons become the Edge Tray, as sg-psi's and
-// per edge-tray-spec.md: a column top right that slides off the edge and
+// per docs/edge-tray-spec.md: a column top right that slides off the edge and
 // leaves an arrow tab to bring it back. Whether the tray is open is
 // remembered in this browser. After chess-game's fullscreen.js.
 

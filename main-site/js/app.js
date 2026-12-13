@@ -9,7 +9,7 @@ import { initParty, inParty, openParty, resumeParty } from "./party.js";
 import { ReplayPlayer, replayFromLocation } from "./replay.js";
 import { initFullscreen } from "./fullscreen.js";
 
-/* Theme modal, per uwuapps-theme.md section 6. */
+/* Theme modal, per docs/uwuapps-theme.md section 6. */
 
 function buildThemeModal() {
   const grid = document.getElementById("swatchGrid");

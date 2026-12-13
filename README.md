@@ -3,8 +3,8 @@
 Flip cards and find every pair. Four board sizes, five picture packs, a flat
 board or a 3D one with models on the cards, turn and game clocks that score
 more, seeds to share a board, an instant replay of every game, short links to
-share it, a leaderboard, and party games for two to four players on the same
-wifi. A PWA: once opened, everything plays offline.
+share it, a leaderboard, and party games for two to four players, each on
+their own device. A PWA: once opened, everything plays offline.
 
 Live at <https://memy.uwuapps.org>.
 
@@ -14,10 +14,16 @@ Live at <https://memy.uwuapps.org>.
 | --- | --- |
 | `main-site/`, the PWA and its API (`main-site/api/`) | Vercel, root directory `main-site` |
 | Database, `uwumemy_*` tables | The shared uwuapps Supabase project |
-| Party games | Browser to browser over WebRTC. PeerJS's public broker introduces the devices; nothing of ours is in between |
+| Party games | Browser to browser over WebRTC. PeerJS's public broker introduces the devices. When a guest cannot reach the host directly, it retries through Cloudflare's TURN relay, with short-lived credentials from `main-site/api/turn.js` |
+| Relay credentials | Cloudflare Realtime TURN, key `CF_TURN_KEY_ID` |
 
 The game runs entirely in the browser. The server deals scored games, checks
 them before they go on the leaderboard, and stores short replay links.
+
+**Privacy.** PeerJS's broker sees every device's IP address while it pairs
+them. When the relay is used, Cloudflare also sees the IP addresses and how
+much traffic passes, never the game: the data channel is DTLS encrypted end
+to end.
 
 ## Layout
 
@@ -28,10 +34,11 @@ scripts/         pre-deploy checks and the rules test
 main-site/       the site Vercel deploys, including api/
 ```
 
-The specs at the root are what this is built to: `uwuapps-theme.md` and
-`uwuapps-retrofit-time-mode.md` (theme, with time-based mode),
-`update-bar-spec.md` (the update prompt), `edge-tray-spec.md` (the tray the
-header becomes in full screen) and `STUN-p2p-spec.md` (party pairing).
+The specs in `docs/` are what this is built to: `docs/uwuapps-theme.md` and
+`docs/uwuapps-retrofit-time-mode.md` (theme, with time-based mode),
+`docs/update-bar-spec.md` (the update prompt), `docs/edge-tray-spec.md` (the tray the
+header becomes in full screen), `docs/STUN-p2p-spec.md` (party pairing) and
+`docs/CFTURN-p2p-spec.md` (the relay fallback on top of it).
 `main-site/README.md` covers the app itself.
 
 ## First setup
@@ -40,13 +47,37 @@ header becomes in full screen) and `STUN-p2p-spec.md` (party pairing).
    editor of the shared uwuapps project. Each is safe to run again. Never edit
    one that has been run; a change is a new numbered file.
 2. On the Vercel project (root directory `main-site`), set the variables in
-   `main-site/.env.example`: `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`.
-3. Add the domain `memy.uwuapps.org` to the Vercel project.
-4. Deploy.
+   `main-site/.env.example`: `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`, and
+   for the relay `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` (a key made under
+   **Realtime > TURN Server** in the Cloudflare dashboard; best as team-level
+   shared variables linked to each project).
+3. Add the relay's rate limit: in the Vercel project, **Firewall > Configure >
+   New rule**. If Request Path equals `/api/turn`, then Rate Limit, keyed by
+   IP, 30 requests per 60 seconds, action Deny (429). This is the relay's cost
+   guard, and it is a dashboard setting, not code.
+4. Add the domain `memy.uwuapps.org` to the Vercel project.
+5. Deploy.
 
-Without the variables the site still works in full; the API answers
+Without the Supabase variables the site still works in full; the API answers
 `not_configured`, games say they are not scored, and shared replays use long
-links.
+links. Without the Cloudflare ones, `/api/turn` answers 503 and party games
+stay STUN only, exactly as before the relay.
+
+## The relay: cost and emergency stop
+
+Cloudflare bills relayed data sent to clients: the first 1,000 GB a month is
+free, then $0.05 per GB. Only games whose direct path failed use it, at about
+80 MB per relayed guest-hour. Watch usage under **Realtime** in the
+Cloudflare dashboard. To switch the relay off, fastest first:
+
+1. Delete or regenerate the TURN key in the Cloudflare dashboard. Immediate.
+   To turn it back on, make a new key, update `CF_TURN_KEY_ID` and
+   `CF_TURN_API_TOKEN` in Vercel, and redeploy.
+2. Set `TURN_DISABLED` to any value in Vercel and redeploy. Keeps the key.
+   Remove it and redeploy to turn the relay back on.
+
+Either way party games fall back to STUN only. Credentials already handed out
+keep working until their 4 hour TTL ends, unless the key is deleted.
 
 | Migration | What it does |
 | --- | --- |
@@ -63,7 +94,8 @@ links.
 node scripts/check-sw.mjs          # the worker only activates when asked
 node scripts/check-precache.mjs    # everything the site serves is precached
 node scripts/check-theme.mjs       # pre-paint script matches js/theme.js
-node scripts/check-p2p.mjs         # party pairing is STUN only
+node scripts/check-p2p.mjs         # the first attempt is STUN only, every peer passes its ICE list
+node scripts/check-turn.mjs        # no TURN URL or credential in the site
 node scripts/test-rules.mjs        # seeds, scoring, anti-cheat, replay links
 ```
 

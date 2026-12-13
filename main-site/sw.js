@@ -8,8 +8,9 @@
 //
 //   navigation              the shell this worker owns, network if absent;
 //                           /join and /r/<id> are the game page too
-//   /api/                   not intercepted: runs, the leaderboard and short
-//                           replay links need the network
+//   /api/                   not intercepted: runs, the leaderboard, short
+//                           replay links and the relay credentials (/api/turn,
+//                           a POST) need the network
 //   same origin assets      cache first
 //   other cross origin      not intercepted (analytics, ads, the PeerJS broker)
 //   anything but GET        not intercepted
@@ -34,9 +35,11 @@
 //    worker can fill its new cache from the HTTP cache's old files.
 //
 // 4. Nothing under /api/ is ever cached. A cached leaderboard is a wrong
-//    answer, not a stale one, and a cached run would be somebody else's.
+//    answer, not a stale one, a cached run would be somebody else's, and
+//    cached TURN credentials (docs/CFTURN-p2p-spec.md) are a spending token
+//    that expires.
 
-const VERSION = "uwumemy-v6";
+const VERSION = "uwumemy-v7";
 
 const SHELL = `uwumemy-shell-${VERSION}`;
 

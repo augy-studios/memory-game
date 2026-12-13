@@ -21,7 +21,7 @@
   --qr-dark: #121815;
   /* Vertical room the page keeps for everything around the board. */
   --board-room: 330px;
-  /* One pace for the full screen tray, per edge-tray-spec.md. */
+  /* One pace for the full screen tray, per docs/edge-tray-spec.md. */
   --tray-time: 0.34s;
   --tray-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --glass-btn: 44px;
@@ -885,7 +885,7 @@ code {
   color: var(--muted);
 }
 
-/* ---- update bar, per update-bar-spec.md ----
+/* ---- update bar, per docs/update-bar-spec.md ----
    Quieter than the header, full width, tinted enough to read as a notice. */
 
 .update-notice {
@@ -910,7 +910,7 @@ code {
 .update-notice + .page { padding-top: 14px; }
 
 /* ---- full screen ----
-   The header turns into the Edge Tray (edge-tray-spec.md, as sg-psi's): its
+   The header turns into the Edge Tray (docs/edge-tray-spec.md, as sg-psi's): its
    buttons in a column of glass top right, with an arrow tab beside them.
    Collapsed, the column slides off the right edge and only the tab is left.
    Above the page, below the modals (50) and under the update bar. */
