@@ -12,7 +12,7 @@ const PEERJS_URL = "/vendor/peerjs/peerjs.min.js";
 const PEER_PREFIX = "uwumemy-";
 const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 export const CODE_LENGTH = 6;
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 const CONNECT_TIMEOUT_MS = 15000;
 
 // Always passed explicitly: PeerJS's default config includes its own public

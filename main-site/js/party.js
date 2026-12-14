@@ -143,12 +143,15 @@ const STATUS_TEXT = {
     "Could not reach the other device, even through the relay. Check the code is still the one on screen and that both devices are online. Joining the same wifi also helps.",
 };
 
+const UPDATED_TEXT = "This game was updated. Reload to play together.";
+
 function renderStatus(detail) {
   let text = detail.status === "error" ? detail.message : STATUS_TEXT[detail.status] ?? "";
   if (detail.relay && detail.status === "connecting") text = "Trying another route.";
   if (detail.relay && detail.status === "connected" && viaRelay) text = "Connected via relay.";
   $("partyStatus").textContent = text;
   $("partyStatus").classList.toggle("error", detail.status === "error" || detail.status === "unreachable");
+  $("reloadBtn").hidden = !(role === "guest" && detail.status === "error" && detail.message === UPDATED_TEXT);
   // A match that cannot be joined: back to the search.
   $("searchAgainBtn").hidden = !(onlineMatch && role === "guest" && (detail.status === "error" || detail.status === "unreachable"));
   if (detail.status === "connected" || detail.status === "waiting") wakeLock(true);
@@ -981,7 +984,10 @@ async function attempt(next) {
     if (guest !== mine) return;
     lastHeard = Date.now();
     if (!message || typeof message !== "object") return;
-    if (message.type === "state") {
+    if (message.type === "state" && message.v !== PROTOCOL_VERSION) {
+      // A host on another version: its messages are not read.
+      renderStatus({ status: "error", message: UPDATED_TEXT });
+    } else if (message.type === "state") {
       const snap = cleanSnapshot(message);
       if (snap) {
         // The host is back in the lobby: the race is over for everyone.
@@ -996,7 +1002,7 @@ async function attempt(next) {
       if (snap && snap.n === myRace?.n) renderRace(snap);
     } else if (message.type === "full") renderStatus({ status: "error", message: "This party is full: four players at most." });
     else if (message.type === "started") renderStatus({ status: "error", message: "That game has already started. Join when it is back in the lobby. A race can be joined for ten minutes." });
-    else if (message.type === "reload") renderStatus({ status: "error", message: "The host is on a newer version. Reload this page to join." });
+    else if (message.type === "reload") renderStatus({ status: "error", message: UPDATED_TEXT });
   });
 
   if (mode === "direct" && !$("partyChoose").hidden) $("partyStatus").textContent = "Connecting.";
@@ -1470,6 +1476,7 @@ export function initParty({ board: b, replayer: r }) {
   sizes.value = savedSize >= 2 && savedSize <= MAX_PLAYERS ? String(savedSize) : "2";
   $("matchBtn").addEventListener("click", startSearch);
   $("searchCancelBtn").addEventListener("click", cancelOnline);
+  $("reloadBtn").addEventListener("click", () => window.location.reload());
   $("searchAgainBtn").addEventListener("click", () => {
     if (role === "host") hostLeave();
     else if (role === "guest") guestLeave();

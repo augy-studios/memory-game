@@ -39,7 +39,7 @@
 //    cached TURN credentials (docs/CFTURN-p2p-spec.md) are a spending token
 //    that expires.
 
-const VERSION = "uwumemy-v9";
+const VERSION = "uwumemy-v10";
 
 const SHELL = `uwumemy-shell-${VERSION}`;
 
