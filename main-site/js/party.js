@@ -36,6 +36,10 @@
 //                                   limited by the host, names from its list
 //   { type: "chatSlow" }            host to a guest sending too fast
 //   { type: "kicked" }              host to a guest it removed
+//   { type: "hello", v, pid }       guest to host, once the link is open; pid is
+//                                   its hidden player id, used only to keep a
+//                                   removed guest out. A guest is not seated
+//                                   until its hello has been read.
 //
 // Messages for a race, beyond hello, state, bye, ping, full and started:
 //
@@ -63,6 +67,7 @@ import { qrToSvg } from "./qr.js";
 import { chatActive, chatIncoming, chatReset, chatRoster, chatSlowDown, initChat } from "./chat.js";
 import { cleanChat } from "./chat-core.js";
 import { makeChatRelay } from "./chatrelay.js";
+import { getPlayerId, validPlayerId } from "./player-id.js";
 import { api, clientKey } from "./api.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { endRace, pause, showRaceBoard, startRaceGame } from "./game.js";
@@ -116,6 +121,11 @@ const RELAY_KEY = "uwumemy.relayCode";
 const PREFETCH_AFTER_MS = 5000;
 // The host's game, in this tab only: a reload carries on with it.
 const PARTY_KEY = "uwumemy.party";
+// sessionStorage: hidden ids of removed guests, so a host reload that reopens
+// the same code keeps them out. Cleared on a new code or when the host leaves.
+const BANNED_PIDS_KEY = "uwumemy.bannedPids";
+// A guest that has not said hello this soon is dropped without a seat.
+const HELLO_WAIT_MS = 5000;
 const STALE_MS = 2000;
 const SILENT_GUEST_MS = 6000;
 // Online matches ("Find a match"): see js/matchmaking.js.
@@ -546,43 +556,69 @@ function seatOf(peer) {
   return H.seats.findIndex((s, i) => i > 0 && s.peer === peer);
 }
 
+// Links that are open but have not said hello yet: not a seat, not in any
+// list. The hello carries the hidden player id the ban check needs.
+const pendingGuests = new Map();
+
+function refuseGuest(peer, type) {
+  hostConn.send({ type }, peer);
+  const link = hostConn.links.get(peer);
+  setTimeout(() => link && hostConn.drop(link), 300);
+}
+
 function guestJoined(peer, metadata) {
   const cid = typeof metadata?.cid === "string" ? metadata.cid.slice(0, 32) : "";
-  const name = cleanText(metadata?.name, 20);
   if (chatRelay.isBanned(peer, cid)) {
     // Removed by the host: not let back in for the rest of this session.
-    hostConn.send({ type: "kicked" }, peer);
-    const link = hostConn.links.get(peer);
-    setTimeout(() => link && hostConn.drop(link), 300);
+    refuseGuest(peer, "kicked");
     return;
   }
+  clearTimeout(pendingGuests.get(peer)?.timer);
+  const timer = setTimeout(() => {
+    pendingGuests.delete(peer);
+    const link = hostConn?.links.get(peer);
+    if (link) hostConn.drop(link);
+  }, HELLO_WAIT_MS);
+  pendingGuests.set(peer, { metadata, timer });
+}
+
+function forgetPending(peer) {
+  clearTimeout(pendingGuests.get(peer)?.timer);
+  pendingGuests.delete(peer);
+}
+
+// The guest has said hello, and is not banned: now it may take a seat.
+function seatGuest(peer, metadata, pid) {
+  const cid = typeof metadata?.cid === "string" ? metadata.cid.slice(0, 32) : "";
+  const name = cleanText(metadata?.name, 20);
   let i = cid ? H.seats.findIndex((s, j) => j > 0 && s.cid === cid) : -1;
   if (i > 0) {
     H.seats[i].peer = peer;
+    H.seats[i].pid ??= pid;
     H.seats[i].connected = true;
     H.seats[i].heard = Date.now();
     H.seats[i].awaySince = 0;
     if (H.phase === "game") handleEvents(logEntry(H, [gameTime(), JOIN, i]));
   } else if (H.phase === "lobby" && H.seats.length < MAX_PLAYERS) {
-    H.seats.push({ cid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), awaySince: 0 });
+    H.seats.push({ cid, pid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), awaySince: 0 });
     i = H.seats.length - 1;
     checkMatchFull();
   } else if (H.phase === "race" && H.seats.length < MAX_PLAYERS && !H.race.over && Date.now() - H.race.startedAt < RACE_FRESH_MS) {
     // Late, but inside the ten minutes a ranked race can be joined.
-    H.seats.push({ cid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), awaySince: 0 });
+    H.seats.push({ cid, pid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), awaySince: 0 });
     H.race.entries.push(blankEntry());
     i = H.seats.length - 1;
   } else {
-    hostConn.send({ type: H.phase === "lobby" ? "full" : "started" }, peer);
-    const link = hostConn.links.get(peer);
-    setTimeout(() => link && hostConn.drop(link), 300);
-    return;
+    refuseGuest(peer, H.phase === "lobby" ? "full" : "started");
+    return -1;
   }
   saveParty();
   broadcast();
+  return i;
 }
 
 function guestGone(peer) {
+  forgetPending(peer);
   const i = seatOf(peer);
   if (i < 0) return;
   const seat = H.seats[i];
@@ -598,6 +634,30 @@ function guestGone(peer) {
 /* ---- chat and kicking: the host ---- */
 
 let chatRelay = makeChatRelay();
+
+function writeBannedPids() {
+  try {
+    if (chatRelay.pids.size) sessionStorage.setItem(BANNED_PIDS_KEY, chatRelay.savePids());
+    else sessionStorage.removeItem(BANNED_PIDS_KEY);
+  } catch {
+    // Not remembered: a host reload starts with nobody removed.
+  }
+}
+
+// A new code or leaving on purpose: nobody stays removed.
+function forgetBans() {
+  chatRelay.clearPids();
+  writeBannedPids();
+}
+
+// A host reload that reopens the same code: the saved ids go back in.
+function restoreBans() {
+  try {
+    chatRelay.restorePids(sessionStorage.getItem(BANNED_PIDS_KEY));
+  } catch {
+    // Nothing kept.
+  }
+}
 
 // A message from seat i (0 is the host's own): cleaned and rate limited here,
 // then sent to every guest, the sender included, and shown on the host.
@@ -625,7 +685,8 @@ function hostKick(i) {
   const seat = H?.seats[i];
   if (!seat || i < 1) return;
   const peer = seat.peer;
-  chatRelay.ban(peer, seat.cid);
+  chatRelay.ban(peer, seat.cid, seat.pid);
+  writeBannedPids();
   if (peer) {
     hostConn?.send({ type: "kicked" }, peer);
     const link = hostConn?.links.get(peer);
@@ -641,17 +702,37 @@ function hostKick(i) {
 
 function hostMessage({ message, from }) {
   if (!H || !message || typeof message !== "object") return;
-  const i = seatOf(from);
+  let i = seatOf(from);
   if (i > 0) H.seats[i].heard = Date.now();
   switch (message.type) {
-    case "hello":
-      if (message.v !== PROTOCOL_VERSION) hostConn.send({ type: "reload" }, from);
-      else if (i > 0 && H.phase === "race") {
+    case "hello": {
+      const pending = pendingGuests.get(from);
+      if (message.v !== PROTOCOL_VERSION) {
+        forgetPending(from);
+        hostConn.send({ type: "reload" }, from);
+        break;
+      }
+      const pid = validPlayerId(message.pid);
+      if (pending) {
+        forgetPending(from);
+        if (chatRelay.isBanned(from, pending.metadata?.cid, pid)) {
+          // Refused before it takes a seat: told, dropped, and its peer id banned too.
+          chatRelay.ban(from, null, null);
+          refuseGuest(from, "kicked");
+          break;
+        }
+        i = seatGuest(from, pending.metadata, pid);
+      } else if (i > 0 && chatRelay.isBanned(from, null, pid)) {
+        refuseGuest(from, "kicked");
+        break;
+      }
+      if (i > 0 && H.phase === "race") {
         // A guest back after a drop, or joining late: the race it is in.
         hostConn.send(raceStart(), from);
         hostConn.send(raceSnapshot(i), from);
       } else if (i > 0) hostConn.send(snapshot(i), from);
       break;
+    }
     case "flip":
       if (i > 0 && Number.isInteger(message.card)) hostFlip(i, message.card);
       break;
@@ -683,6 +764,7 @@ async function startHosting({ online = null, reopen = null } = {}) {
     H ??= loadParty() ?? freshParty();
     H.reopened = true;
     H.code = reopen.code;
+    restoreBans();
     H.mode = "race";
     reopenNote = `Reopened your online match: players can rejoin with code ${reopen.code}.`;
   } else if (online) {
@@ -690,8 +772,17 @@ async function startHosting({ online = null, reopen = null } = {}) {
     H.online = true;
     H.mode = "race";
     H.code = online;
+    forgetBans();
   } else {
-    H ??= loadParty() ?? freshParty();
+    if (!H) {
+      H = loadParty();
+      // A reload that carries on with the same party and code keeps its bans.
+      if (H) restoreBans();
+      else {
+        H = freshParty();
+        forgetBans();
+      }
+    }
     const stored = store.get(HOST_CODE_KEY);
     H.code ??= isValidCode(stored) ? stored : generateCode();
     store.set(HOST_CODE_KEY, H.code);
@@ -754,13 +845,15 @@ function stopHosting() {
   hostTimers = [];
   hostConn?.close();
   hostConn = null;
+  for (const peer of [...pendingGuests.keys()]) forgetPending(peer);
 }
 
-async function restartWithFreshCode() {
+async function restartWithFreshCode({ manual = false } = {}) {
   if (H?.online || H?.reopened) return;
   stopHosting();
   store.remove(HOST_CODE_KEY);
   if (H) H.code = null;
+  if (manual) forgetBans();
   await startHosting();
 }
 
@@ -821,6 +914,7 @@ function hostLeave() {
   reopenNote = "";
   forgetMatch();
   chatRelay = makeChatRelay();
+  forgetBans();
   chatReset();
   try {
     sessionStorage.removeItem(PARTY_KEY);
@@ -1722,7 +1816,7 @@ export function initParty({ board: b, replayer: r }) {
     openParty();
   });
   $("resultRaceBtn").addEventListener("click", () => openParty());
-  $("newCodeBtn").addEventListener("click", () => restartWithFreshCode());
+  $("newCodeBtn").addEventListener("click", () => restartWithFreshCode({ manual: true }));
   $("copyJoinBtn").addEventListener("click", async () => {
     const label = $("copyJoinLabel");
     label.textContent = (await copyText(joinLink(H.code))) ? "Copied" : "Copy failed";

@@ -75,6 +75,7 @@ uwugames repo), plus one-tap quick reactions. The host cleans and rate limits ev
 message (3 per 5 seconds per player) and takes names from its own list. Players can
 mute others on their own device, turn chat off on theirs (the host still relays for
 the others), and the host can remove a guest, who cannot rejoin that session.
+Kicks also use a hidden random per-browser id, so a reload doesn't get round them; the id isn't the leaderboard key and never leaves the game connection.
 
 ## Online matches
 

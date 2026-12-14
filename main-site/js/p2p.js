@@ -8,11 +8,13 @@
 
 // Vendored from cdnjs (peerjs 1.5.4, MIT) and precached, which the spec
 // allows in place of the CDN copy: it then updates with the app.
+import { getPlayerId } from "./player-id.js";
+
 const PEERJS_URL = "/vendor/peerjs/peerjs.min.js";
 const PEER_PREFIX = "uwumemy-";
 const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 export const CODE_LENGTH = 6;
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 const CONNECT_TIMEOUT_MS = 15000;
 
 // Always passed explicitly: PeerJS's default config includes its own public
@@ -345,7 +347,7 @@ export class Guest extends Connection {
     if (link !== this.link) return;
     clearTimeout(this.timer);
     this.setStatus("connected");
-    this.send({ type: "hello", v: PROTOCOL_VERSION });
+    this.send({ type: "hello", v: PROTOCOL_VERSION, pid: getPlayerId() });
   }
 
   onLinkClosed(link, everOpened) {
