@@ -87,6 +87,12 @@ shares, already applied; safe to run again) and `004`; without 004, searches
 run unrated. **Add by hand in the Vercel Firewall**: a rule for `/api/match`,
 keyed by IP, 120 requests per 60 seconds, action Deny.
 
+A match is remembered in the tab (sessionStorage, 15 minutes), so a reload reopens it
+as an ordinary party: the host hosts again under the same code (its own stored host
+code is untouched) and starts by hand; a guest rejoins that code, retrying for 20
+seconds while the host loads. A guest rejoining a ranked race gets the same run
+back. Leaving, cancelling or being removed forgets the match.
+
 ## The relay: cost and emergency stop
 
 Cloudflare bills relayed data sent to clients: the first 1,000 GB a month is

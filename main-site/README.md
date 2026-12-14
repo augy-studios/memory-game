@@ -256,6 +256,12 @@ nobody joining stops the match with "Search again". A guest retries
 `peer-unavailable` every 2 seconds for 20 seconds while the host registers.
 The display name is the leaderboard name saved in Settings, else "Player".
 
+A match is remembered in the tab (sessionStorage, 15 minutes), so a reload reopens it
+as an ordinary party: the host hosts again under the same code (its own stored host
+code is untouched) and starts by hand; a guest rejoins that code, retrying for 20
+seconds while the host loads. A guest rejoining a ranked race gets the same run
+back. Leaving, cancelling or being removed forgets the match.
+
 ## Offline and updates
 
 Everything the site serves is precached on the first visit: the page, every
