@@ -59,6 +59,8 @@ export const api = {
   // Short, so a slow connection falls back to an unscored game rather than
   // keeping somebody waiting at the start button.
   startRun: (options) => call("POST", "/api/run/start", { client_key: clientKey(), ...options }, { timeoutMs: 4000 }),
+  // A guest's own run in a race the host opened with startRun({ race: true }).
+  joinRace: (raceId) => call("POST", "/api/run/start", { client_key: clientKey(), race_id: raceId }, { timeoutMs: 8000 }),
   checkName: (name) => call("POST", "/api/leaderboard/name", { name }),
   submit: (runId, name, log, durationMs) =>
     call("POST", "/api/leaderboard/submit", { run_id: runId, client_key: clientKey(), name, log, duration_ms: durationMs }),

@@ -8,6 +8,12 @@
 // out of sight, and every move is logged in its milliseconds. The rules
 // (js/rules.js) turn that log into the board, the turns and the score, the
 // same way the server will.
+//
+// A race (js/party.js) plays through here too: startRaceGame() begins a game
+// the party dealt, on the same engine, with the same run, result and
+// submitting. Its moves are not kept in the saved game, so a race never
+// replaces a solo game left to resume, and it reports its progress to the
+// party through a hook.
 
 import { api } from "./api.js";
 import { getSettings, saveSettings } from "./settings.js";
@@ -46,6 +52,8 @@ let clockFrom = 0; // performance.now() when the clock last started
 let showing = null; // { cards, until } a missed pair still face up
 let ticker = null;
 let endArmed = 0;
+let raceHook = null; // the party's listener for this player's progress
+let raceSig = ""; // the last progress sent, so only changes are
 
 const now = () => (running ? g.elapsed + (performance.now() - clockFrom) : g.elapsed);
 const gameTime = () => Math.round(now());
@@ -69,6 +77,11 @@ function renderSetup() {
 /* ---- starting ---- */
 
 async function start({ seedText = null } = {}) {
+  // A race in play is not thrown away by a stray tap on a new game.
+  if (raceLive()) {
+    $("startNote").textContent = "A race is on. Finish it, or leave the party first.";
+    return;
+  }
   const s = getSettings();
   $("startBtn").disabled = true;
   $("startNote").textContent = "";
@@ -101,7 +114,7 @@ function begin(saved, { paused = false } = {}) {
   const setup = { seed, turn: cleanTurn(saved.turn), limit: cleanLimit(saved.limit), players: [getSettings().name ?? "Player"] };
   const state = createGame(setup);
   for (const [t, card] of saved.log) flip(state, card, t);
-  g = { state, log: [...saved.log], run: saved.run, pasted: saved.pasted, at: saved.at, elapsed: saved.elapsed };
+  g = { state, log: [...saved.log], run: saved.run, pasted: saved.pasted, race: saved.race === true, at: saved.at, elapsed: saved.elapsed };
   last = null;
   showing = null;
   endArmed = 0;
@@ -111,7 +124,15 @@ function begin(saved, { paused = false } = {}) {
   board.onFlip = onFlip;
   board.setup({ count: state.cards.length, cols: state.cols, rows: state.rows, pack: seed.pack, tiles: state.cards });
   $("seedChip").textContent = seed.text;
-  $("scoredChip").textContent = g.run ? "Scored" : g.pasted ? "Pasted seed, not scored" : "Offline, not scored";
+  $("scoredChip").textContent = g.race
+    ? g.run
+      ? "Ranked race"
+      : "Unranked race, not scored"
+    : g.run
+      ? "Scored"
+      : g.pasted
+        ? "Pasted seed, not scored"
+        : "Offline, not scored";
   $("scoredChip").classList.toggle("muted", !g.run);
   $("turnBar").hidden = !state.turnMs;
   $("caption").textContent = paused ? "" : "Find the pairs.";
@@ -142,6 +163,27 @@ function draw() {
   $("hudTurns").textContent = String(p.turns);
   $("hudStreak").textContent = p.streak > 1 ? `${p.streak} in a row` : "";
   drawClock();
+  if (state.phase === "play") reportRace(false);
+}
+
+// Tells the party how this race game stands, when it has changed.
+function reportRace(over) {
+  if (!raceHook || !g?.race) return;
+  const { state } = g;
+  const p = state.players[0];
+  let progress;
+  if (over) {
+    const [r] = finalScores(state);
+    progress = { pairs: p.pairs, turns: p.turns, score: r.score, over: true, reason: state.reason === "done" ? "done" : "time", ms: state.endedAt ?? 0 };
+  } else if (over === null) {
+    progress = { pairs: p.pairs, turns: p.turns, score: liveScore(state), over: true, reason: "quit", ms: Math.round(now()) };
+  } else {
+    progress = { pairs: p.pairs, turns: p.turns, score: liveScore(state), over: false, reason: null, ms: 0 };
+  }
+  const sig = JSON.stringify(progress);
+  if (sig === raceSig) return;
+  raceSig = sig;
+  raceHook(progress);
 }
 
 function drawClock() {
@@ -252,7 +294,7 @@ export const isPlaying = () => Boolean(g && running && g.state.phase === "play" 
 
 // Kept after every move, so a reload comes back to the game, paused.
 function save() {
-  if (!g || g.state.phase !== "play") return;
+  if (!g || g.race || g.state.phase !== "play") return;
   const s = g.state.setup;
   store.set(
     SAVE_KEY,
@@ -270,8 +312,9 @@ function endGame() {
   }
   clearInterval(ticker);
   running = false;
+  if (g.race) reportRace(null);
+  else store.remove(SAVE_KEY);
   g = null;
-  store.remove(SAVE_KEY);
   $("endLabel").textContent = "End game";
   toSetup();
 }
@@ -300,11 +343,12 @@ function replayOf(game) {
 function finish() {
   clearInterval(ticker);
   running = false;
-  store.remove(SAVE_KEY);
+  if (!g.race) store.remove(SAVE_KEY);
   showing = null;
   // The finished board, no longer playable, for a moment before the result.
   draw();
   const game = g;
+  reportRace(true);
   const [r] = finalScores(game.state);
   last = { ...game, result: r, replay: replayOf(game), submitted: false };
   g = null;
@@ -344,9 +388,12 @@ function showResult() {
   $("submitForm").hidden = !last.run;
   $("submitted").hidden = true;
   $("submitUnavailable").hidden = Boolean(last.run);
-  $("submitUnavailable").textContent = last.pasted
-    ? "Games on a pasted seed are not scored: the board could have been known in advance."
-    : "This game started offline, so it is not scored. It plays the same.";
+  $("submitUnavailable").textContent = last.race
+    ? "This was an unranked race: the game server could not be reached when it started, so it is not scored. It plays the same."
+    : last.pasted
+      ? "Games on a pasted seed are not scored: the board could have been known in advance."
+      : "This game started offline, so it is not scored. It plays the same.";
+  $("resultRace").hidden = !(last.race && raceHook);
   $("shareLabel").textContent = "Share replay";
 
   if (last.run && s.auto_submit && s.name) submit(s.name);
@@ -404,6 +451,54 @@ function wireSeedForms() {
   });
 }
 
+/* ---- races ---- */
+
+// Whether a race game is in play, which solo actions must not replace.
+export const raceLive = () => Boolean(g?.race && g.state.phase === "play");
+
+// Begins this player's game in a race the party has dealt. `run` is
+// { id } for a ranked race and null for an unranked one; `onProgress` hears
+// { pairs, turns, score, over, reason, ms } whenever it changes.
+export function startRaceGame({ seed, turn, limit, run, onProgress }) {
+  const parsed = parseSeed(seed);
+  if (!parsed) return false;
+  raceHook = onProgress;
+  raceSig = "";
+  begin({ seed: parsed.text, turn: cleanTurn(turn), limit: cleanLimit(limit), run, pasted: false, race: true, at: new Date().toISOString(), log: [], elapsed: 0 });
+  return true;
+}
+
+// Back to this player's race game or its result, from the standings.
+export function showRaceBoard() {
+  if (raceLive()) {
+    showView("play");
+    return true;
+  }
+  if (last?.race) {
+    showView("result");
+    return true;
+  }
+  return false;
+}
+
+// The party is over or this player has left it. A game still in play
+// becomes an ordinary one, which a ranked race's run keeps scoring, saved
+// like any other; the result stays for submitting.
+export function endRace({ abandon = false } = {}) {
+  raceHook = null;
+  raceSig = "";
+  if (last) last.race = false;
+  if (!g?.race) return;
+  if (abandon) {
+    clearInterval(ticker);
+    running = false;
+    g = null;
+    return;
+  }
+  g.race = false;
+  save();
+}
+
 export function playSeed(text) {
   start({ seedText: text });
 }
@@ -413,6 +508,7 @@ export function initGame({ board: b, replayer: r }) {
   replayer = r;
   $("startBtn").addEventListener("click", () => start());
   $("resumeBtn").addEventListener("click", () => {
+    if (raceLive()) return;
     try {
       const saved = JSON.parse(store.get(SAVE_KEY));
       if (!parseSeed(saved?.seed) || !Array.isArray(saved.log)) throw new Error("bad save");

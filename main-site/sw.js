@@ -39,7 +39,7 @@
 //    cached TURN credentials (docs/CFTURN-p2p-spec.md) are a spending token
 //    that expires.
 
-const VERSION = "uwumemy-v7";
+const VERSION = "uwumemy-v8";
 
 const SHELL = `uwumemy-shell-${VERSION}`;
 
@@ -90,6 +90,7 @@ const PRECACHE = [
   "/js/p2p.js",
   "/js/party.js",
   "/js/qr.js",
+  "/js/racecore.js",
   "/js/replay-format.js",
   "/js/replay.js",
   "/js/rules.js",

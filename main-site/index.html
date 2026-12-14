@@ -150,7 +150,7 @@
 
                 <div class="party-cta">
                     <p class="field-label">Play with others</p>
-                    <p class="field-note">Two to four players, each on their own phone or computer.</p>
+                    <p class="field-note">Two to four players, each on their own phone or computer. Race on the same board, ranked, or take turns on one.</p>
                     <button id="setupPartyBtn" class="btn btn-quiet pill" type="button">
                         <span data-icon="users"></span>Host or join a party
                     </button>
@@ -164,6 +164,10 @@
                     <div class="hud-stat"><span class="hud-label">Pairs</span><span id="hudPairs" class="hud-value">0/0</span></div>
                     <div class="hud-stat"><span class="hud-label">Turns</span><span id="hudTurns" class="hud-value">0</span></div>
                     <div class="hud-stat"><span id="hudTimeLabel" class="hud-label">Time</span><span id="hudTime" class="hud-value">0:00</span></div>
+                </div>
+                <div id="raceBar" class="race-bar" hidden>
+                    <p class="race-bar-head"><span id="raceBarChip" class="chip"></span><button id="raceBarBtn" class="btn btn-quiet pill" type="button"><span data-icon="users"></span>Standings</button></p>
+                    <ol id="raceMini" class="players inline" aria-label="Race standings"></ol>
                 </div>
                 <div id="turnBar" class="turn-bar" hidden aria-hidden="true"><span id="turnFill"></span></div>
                 <p class="caption-row"><span id="caption" class="caption" role="status" aria-live="polite"></span><span id="hudStreak" class="streak"></span></p>
@@ -217,6 +221,12 @@
                     <p id="submittedText"></p>
                 </div>
 
+                <div id="resultRace" class="result-race" hidden>
+                    <p class="field-label">Race standings <span id="raceResultChip" class="chip"></span></p>
+                    <ol id="raceResult" class="players" aria-label="Race standings"></ol>
+                    <button id="resultRaceBtn" class="btn btn-quiet pill" type="button"><span data-icon="users"></span>Race screen</button>
+                </div>
+
                 <div class="panel-actions">
                     <button id="playAgainBtn" class="btn btn-primary pill" type="button"><span data-icon="refresh"></span>Play again</button>
                     <button id="replayBtn" class="btn btn-quiet pill" type="button"><span data-icon="replay"></span>Watch replay</button>
@@ -243,7 +253,7 @@
 
                 <div id="partyChoose">
                     <h3 class="panel-title">Play with others</h3>
-                    <p class="field-note">Two to four players, each on their own device. Joining works best on the same wifi, or with one device sharing a hotspot for the others. Party games are not scored.</p>
+                    <p class="field-note">Two to four players, each on their own device. Races are ranked: everyone plays the same board at once, and each game can go on the leaderboard. Taking turns on one shared board is not ranked. Players on the same wifi connect directly; anyone else connects through a relay, which can take a few seconds longer.</p>
                     <div class="panel-actions">
                         <button id="hostBtn" class="btn btn-primary pill" type="button"><span data-icon="wifi"></span>Host a party</button>
                     </div>
@@ -274,6 +284,13 @@
                     <p class="field-label"><span id="lobbyCount"></span></p>
                     <ol id="lobbyPlayers" class="players"></ol>
 
+                    <p class="field-label">Game</p>
+                    <div class="mode-toggle" id="pMode">
+                        <button class="mode-btn" type="button" data-gamemode="turns" aria-pressed="false">Take turns</button>
+                        <button class="mode-btn" type="button" data-gamemode="race" aria-pressed="false">Race</button>
+                    </div>
+                    <p id="lobbyModeNote" class="field-note"></p>
+
                     <p class="field-label">Board</p>
                     <div class="mode-toggle quarters" id="pDifficulty">
                         <button class="mode-btn" type="button" data-difficulty="easy" aria-pressed="false">Easy</button>
@@ -302,10 +319,19 @@
                         <button class="mode-btn" type="button" data-turn="5" aria-pressed="false">5 s</button>
                         <button class="mode-btn" type="button" data-turn="3" aria-pressed="false">3 s</button>
                     </div>
+                    <div id="pLimitBox" hidden>
+                        <p class="field-label">Game clock</p>
+                        <div class="mode-toggle quarters" id="pLimit">
+                            <button class="mode-btn" type="button" data-limit="0" aria-pressed="false">None</button>
+                            <button class="mode-btn" type="button" data-limit="12" aria-pressed="false">Relaxed</button>
+                            <button class="mode-btn" type="button" data-limit="8" aria-pressed="false">Brisk</button>
+                            <button class="mode-btn" type="button" data-limit="5" aria-pressed="false">Tight</button>
+                        </div>
+                    </div>
                     <p id="lobbySummary" class="field-note"></p>
 
                     <div class="panel-actions">
-                        <button id="partyStartBtn" class="btn btn-primary pill host-only" type="button"><span data-icon="play"></span>Start the game</button>
+                        <button id="partyStartBtn" class="btn btn-primary pill host-only" type="button"><span data-icon="play"></span><span id="partyStartLabel">Start the game</span></button>
                         <button class="btn btn-quiet pill" type="button" data-party-leave><span data-icon="leave"></span>Leave</button>
                     </div>
                     <p id="partyStartNote" class="field-note host-only"></p>
@@ -319,6 +345,21 @@
                     <ol id="partyPlayers" class="players inline" aria-label="Scores"></ol>
                     <div class="panel-actions">
                         <button class="btn btn-quiet pill" type="button" data-party-leave><span data-icon="leave"></span><span id="partyLeaveLabel">Leave</span></button>
+                    </div>
+                </div>
+
+                <div id="partyRace" hidden>
+                    <h3 id="raceTitle" class="panel-title">Race</h3>
+                    <p><span id="raceChip" class="chip"></span></p>
+                    <p id="raceCount" class="party-turn" aria-live="polite"></p>
+                    <p id="raceNote" class="field-note" role="status" aria-live="polite"></p>
+                    <ol id="raceStandings" class="players" aria-label="Race standings"></ol>
+                    <div class="panel-actions">
+                        <button id="raceRetryBtn" class="btn btn-primary pill" type="button" hidden><span data-icon="refresh"></span>Retry</button>
+                        <button id="raceBoardBtn" class="btn btn-primary pill" type="button" hidden><span data-icon="card"></span>Back to my board</button>
+                        <button id="raceEndBtn" class="btn btn-quiet pill" type="button" hidden><span data-icon="flag"></span><span id="raceEndLabel">End race</span></button>
+                        <button id="raceAgainBtn" class="btn btn-quiet pill" type="button" hidden><span data-icon="refresh"></span>Race again</button>
+                        <button class="btn btn-quiet pill" type="button" data-party-leave><span data-icon="leave"></span><span id="raceLeaveLabel">Leave</span></button>
                     </div>
                 </div>
 

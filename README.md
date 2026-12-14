@@ -4,7 +4,7 @@ Flip cards and find every pair. Four board sizes, five picture packs, a flat
 board or a 3D one with models on the cards, turn and game clocks that score
 more, seeds to share a board, an instant replay of every game, short links to
 share it, a leaderboard, and party games for two to four players, each on
-their own device. A PWA: once opened, everything plays offline.
+their own device: ranked races, or taking turns on one shared board. A PWA: once opened, everything plays offline.
 
 Live at <https://memy.uwuapps.org>.
 
@@ -44,7 +44,8 @@ header becomes in full screen), `docs/STUN-p2p-spec.md` (party pairing) and
 ## First setup
 
 1. Run every file in `migrations/`, in number order, in the Supabase SQL
-   editor of the shared uwuapps project. Each is safe to run again. Never edit
+   editor of the shared uwuapps project, **including `002_uwumemy_race.sql`,
+   which ranked races need**. Each is safe to run again. Never edit
    one that has been run; a change is a new numbered file.
 2. On the Vercel project (root directory `main-site`), set the variables in
    `main-site/.env.example`: `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`, and
@@ -82,6 +83,7 @@ keep working until their 4 hour TTL ends, unless the key is deleted.
 | Migration | What it does |
 | --- | --- |
 | `001_uwumemy_schema.sql` | Runs, the leaderboard and its two boards, short replay links, and the submit and prune functions. |
+| `002_uwumemy_race.sql` | Ranked races: a nullable `race_id` on `uwumemy_runs` and a partial index on it. Run it after 001 and before deploying the site that starts races. Until it is run, a host's race falls back to an unranked one and everything solo is unaffected. |
 
 ## Before every deploy
 
@@ -97,6 +99,7 @@ node scripts/check-theme.mjs       # pre-paint script matches js/theme.js
 node scripts/check-p2p.mjs         # the first attempt is STUN only, every peer passes its ICE list
 node scripts/check-turn.mjs        # no TURN URL or credential in the site
 node scripts/test-rules.mjs        # seeds, scoring, anti-cheat, replay links
+node scripts/test-race.mjs         # race join rules, progress checks, /api/run/start for races
 ```
 
 **If you change `js/rules.js`, `js/seed.js` or the picture lists,** games

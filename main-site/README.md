@@ -35,7 +35,8 @@ the API imports them, so the browser and the server always agree on a game.
 | `game.js` | A solo game: start, play, pause, the result, submitting, seeds, resuming after a reload. |
 | `replay.js` | The instant replay, and sharing replays. |
 | `p2p.js` | Pairing over PeerJS, from `docs/STUN-p2p-spec.md`, with the TURN fallback of `docs/CFTURN-p2p-spec.md`. |
-| `party.js` | Party games on top of `p2p.js`: hosting, joining, the lobby, the game, the messages. |
+| `party.js` | Party games on top of `p2p.js`: hosting, joining, the lobby, taking turns, races, the messages. |
+| `racecore.js` | The rules of a race with no page attached: what progress and snapshots from other devices are believed, the standings, when a race is over. Pure, and tested by `scripts/test-race.mjs`. |
 | `qr.js` | QR encoder for the join link, from uwuPromptr, so it works offline. |
 | `fullscreen.js` | Full screen, and the header turning into the Edge Tray. |
 | `api.js`, `leaderboard.js`, `settings.js` | The API client, and the leaderboard and settings windows, after MRT Station Guesser's. |
@@ -139,7 +140,8 @@ for what it checks.
 
 The people button. One device hosts and shows a code, a QR code and a link
 (`/join?id=CODE`); up to three more join, four players in all. The host picks
-the board, the pictures and the time per turn, and starts. Players take
+the board, the pictures and the time per turn, picks **Take turns** or
+**Race**, and starts. In Take turns players take
 turns, a match keeps the turn, and a timed-out turn passes. The host's device
 runs the game with `rules.js` and sends each guest a snapshot 20 times a
 second, showing only the pictures on face-up cards and the seed only at the
@@ -149,7 +151,42 @@ Pairing follows `docs/STUN-p2p-spec.md` and `docs/CFTURN-p2p-spec.md`, the
 way uwuPromptr's remote pairs. The same wifi, or a hotspot from one device, is
 still the most reliable; different networks usually work through the relay. A
 guest that drops rejoins its seat by itself; a host that reloads carries on
-with the same game and code. Party games never go on the leaderboard.
+with the same game and code. Taking turns is not ranked and never goes on the
+leaderboard: the host holds the board.
+
+**Races are ranked.** Everyone plays the same board at once, each on their
+own device, with the game engine `game.js` uses solo. The host also picks a
+game clock. On Start the host asks the server to open a race (`POST
+/api/run/start` with `race: true`), which deals one seed and records the
+host's run with a `race_id`. The host sends the guests that `race_id` and the
+settings, never the seed; each guest asks for a run of its own in that race
+(`{ race_id }`) and the server copies the host's seed, turn limit and game
+limit into it. After a three second countdown everybody plays. Each device
+sends only progress to the host (pairs, turns, score so far, finished or
+not, never a board), the host clamps it and sends everyone the standings on
+every change and 20 times a second. When a game ends the player gets the
+normal result screen, with the same leaderboard form, replay and sharing as a
+solo game: it is submitted through `/api/leaderboard/submit` and checked and
+scored by the server exactly like a solo game, from its own run. The race
+screen shows live standings, and final ones when everyone has finished or the
+host ends the race. A race takes four players at most, and can be joined for
+ten minutes after the host's run, which also covers late joiners and a guest
+reloading (it gets the same run back).
+
+**Migration 002 must be applied** (`migrations/002_uwumemy_race.sql`, the
+`race_id` column). Solo games never send a `race_id` and work without it.
+
+**Unranked fallback.** If the host's ranked start fails (offline, the API
+erroring, migration 002 not applied), the host deals a seed itself and sends
+it, and the race is played Unranked: marked so in the race screen, the strip
+over the board and the standings, and with no leaderboard form. A guest in a
+ranked race cannot fall back, since only the server can give it a run: it
+sees why (full, too late, offline) and can Retry.
+
+A race does not touch a solo game left to resume: a race game is not kept in
+storage, so a reload during a race loses that board, not the saved solo one.
+Starting a solo game from the card is refused while a race game is in play.
+Leaving a race returns to the new game card.
 
 **Direct first, relay second.** A guest first tries for 15 seconds with STUN
 only, which works on the same wifi or a hotspot. If that cannot reach the
@@ -191,7 +228,7 @@ Everything the site serves is precached on the first visit: the page, every
 module, the font, all 114 pictures, the 72 models and their textures,
 three.js and PeerJS. The whole game, both views and replays included, plays
 with no connection. Only scoring, the leaderboard, short replay links and
-pairing a party need the network; nothing under `/api/` is ever cached.
+pairing a party (and a ranked race's runs) need the network; nothing under `/api/` is ever cached.
 Analytics and ads are other sites and simply fail offline.
 
 A new service worker installs and waits. The update bar offers Reload or Not
@@ -203,6 +240,8 @@ now, and nothing reloads until the player asks (`docs/update-bar-spec.md`). Bump
 | Endpoint | Body | Returns |
 | --- | --- | --- |
 | `POST /api/run/start` | `client_key, difficulty, pack, turn, limit` | `run_id, seed, expires_in` |
+| `POST /api/run/start` (open a race) | the same, and `race: true` | the same, and `race_id` |
+| `POST /api/run/start` (join a race) | `client_key, race_id` | `run_id, seed, expires_in, race_id, difficulty, pack, turn, limit`: a run of this browser's own, on the host's seed and limits; the same run again if asked again. `404` no such race, `409` full, `410` more than ten minutes old |
 | `POST /api/leaderboard/submit` | `run_id, client_key, name, log, duration_ms` | `name, score, rank, best_score, total, games, total_rank` |
 | `POST /api/leaderboard/name` | `name` | `name`, cleaned, or a `400` saying why not |
 | `GET /api/leaderboard` | `?board=best` (default) or `?board=total` | `board, entries`, cached 30 s |

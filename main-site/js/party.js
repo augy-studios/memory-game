@@ -15,6 +15,28 @@
 // send which card they picked, and the host applies it if it is their turn.
 //
 // Party scores never go on the leaderboard: the host holds the board.
+//
+// A party can instead be a race (js/racecore.js): every player on their own
+// board, all dealt from one seed, each playing an ordinary game with
+// js/game.js. A race is ranked. The host asks the server to open one
+// (POST /api/run/start with race: true) and sends the guests its race_id and
+// the settings; each guest asks the server for a run of its own in that race,
+// plays it, and submits it to the leaderboard as in a solo game. The channel
+// carries only progress, never a board and never the seed. If the host
+// cannot open a ranked race (offline, an API error, the migration not yet
+// run) the race is played Unranked: the host deals the seed itself and sends
+// it, and nothing is submitted. A guest cannot fall back, since only the
+// server can give it a run: it sees why, and can retry.
+//
+// Messages for a race, beyond hello, state, bye, ping, full and started:
+//
+//   { type: "race_start", n, ranked, race_id | seed, difficulty, pack,
+//     turn, limit, startIn }       host to guest: the race is on
+//   { type: "race", n, ranked, over, you, total, players }
+//                                  host to guest: the standings, on every
+//                                  change and 20 times a second
+//   { type: "progress", n, pairs, turns, score, over, reason, ms }
+//                                  guest to host: how this player stands
 
 import {
   CODE_LENGTH,
@@ -29,6 +51,20 @@ import {
   normaliseCode,
 } from "./p2p.js";
 import { qrToSvg } from "./qr.js";
+import { api } from "./api.js";
+import { endRace, pause, showRaceBoard, startRaceGame } from "./game.js";
+import {
+  COUNTDOWN_MS,
+  FINISHED,
+  RACE_FRESH_MS,
+  allDone,
+  applyProgress,
+  blankEntry,
+  cleanProgress,
+  cleanRaceSnapshot,
+  cleanRaceStart,
+  rankPlayers,
+} from "./racecore.js";
 import {
   ALL_TILES,
   DIFFICULTIES,
@@ -38,7 +74,9 @@ import {
   TURN_LIMITS,
   advance,
   applyEntry,
+  GAME_LIMIT_LABELS,
   cleanDifficulty,
+  cleanLimit,
   cleanPack,
   cleanTurn,
   createGame,
@@ -52,7 +90,7 @@ import { DOWN, MATCHED, UP } from "./board.js";
 import { REPLAY_VERSION, cleanReplay, cleanText } from "./replay-format.js";
 import { shareReplay } from "./replay.js";
 import { getSettings } from "./settings.js";
-import { copyText, currentView, escapeHtml, showView, store } from "./ui.js";
+import { copyText, currentView, escapeHtml, formatTime, showView, store } from "./ui.js";
 
 const MAX_PLAYERS = 4;
 const SHOW_MISS_MS = 900;
@@ -91,11 +129,11 @@ const joinLink = (code) => `${location.origin}/join?id=${code}`;
 const STATUS_TEXT = {
   idle: "",
   connecting: "Connecting.",
-  waiting: "Waiting for players. Joining works best on the same wifi, or on a hotspot from this device.",
+  waiting: "Waiting for players. Players on the same wifi connect directly; anyone else connects through a relay.",
   connected: "Connected.",
   dropped: "The connection dropped. Reconnecting.",
   unreachable:
-    "Could not reach the other device. Try joining the same wifi, or turn on a hotspot on one and join it from the other. Check the code is still the one on screen.",
+    "Could not reach the other device, even through the relay. Check the code is still the one on screen and that both devices are online. Joining the same wifi also helps.",
 };
 
 function renderStatus(detail) {
@@ -125,7 +163,7 @@ async function wakeLock(on) {
 }
 
 function showPanel(name) {
-  for (const p of ["partyChoose", "partyLobby", "partyGame", "partyOver"]) $(p).hidden = p !== name;
+  for (const p of ["partyChoose", "partyLobby", "partyGame", "partyOver", "partyRace"]) $(p).hidden = p !== name;
 }
 
 /* ---- drawing a snapshot, on both ends ---- */
@@ -169,10 +207,26 @@ function renderParty(snap) {
     press("pDifficulty", "difficulty", o.difficulty);
     press("pPack", "pack", o.pack);
     press("pTurn", "turn", o.turn);
+    press("pMode", "gamemode", snap.mode);
+    press("pLimit", "limit", o.limit);
+    const racing = snap.mode === "race";
+    $("pLimitBox").hidden = !racing;
     const d = DIFFICULTIES[o.difficulty];
-    $("lobbySummary").textContent = `${d.label}, ${d.cols} by ${d.rows}, ${PACKS[o.pack].label} pictures, ${o.turn ? `${o.turn} s turns` : "untimed turns"}.`;
-    $("partyStartBtn").disabled = snap.players.length < 2;
-    $("partyStartNote").textContent = snap.players.length < 2 ? "Waiting for at least one more player." : "";
+    $("lobbySummary").textContent =
+      `${d.label}, ${d.cols} by ${d.rows}, ${PACKS[o.pack].label} pictures, ${o.turn ? `${o.turn} s turns` : "untimed turns"}` +
+      (racing ? `, ${o.limit ? `${GAME_LIMIT_LABELS[o.limit].toLowerCase()} game clock` : "no game clock"}.` : ".");
+    $("lobbyModeNote").textContent = racing
+      ? "A ranked race: everyone plays the same board at once, each on their own device, and each game can go on the leaderboard. If the game server cannot be reached, the race is played Unranked and nothing is scored."
+      : "Taking turns on one shared board is not ranked.";
+    $("partyStartLabel").textContent = racing ? "Start the race" : "Start the game";
+    $("partyStartBtn").disabled = starting || snap.players.length < 2;
+    $("partyStartNote").textContent = starting
+      ? "Opening a ranked race."
+      : snap.players.length < 2
+        ? "Waiting for at least one more player."
+        : racing && snap.lastUnranked
+          ? "The last race was Unranked: the game server could not be reached. This one tries a ranked race again."
+          : "";
     return;
   }
 
@@ -239,9 +293,12 @@ function freshParty() {
   const s = getSettings();
   return {
     code: null,
-    seats: [{ cid: clientId(), name: s.name ?? "Host", peer: null, connected: true, heard: 0 }],
-    options: { difficulty: s.difficulty, pack: s.pack, turn: s.turn || 10 },
-    phase: "lobby",
+    seats: [{ cid: clientId(), name: s.name ?? "Host", peer: null, connected: true, heard: 0, awaySince: 0 }],
+    mode: "turns", // "turns" (unranked, one shared board) or "race" (ranked)
+    options: { difficulty: s.difficulty, pack: s.pack, turn: s.turn || 10, limit: s.limit },
+    phase: "lobby", // "lobby", "game" and "over" for turns; "race" for a race
+    race: null, // { n, ranked, id, seed, total, startedAt, over, entries }
+    lastUnranked: false,
     game: null, // { setup, state, log, startEpoch, at }
     count: 0,
     showing: null,
@@ -257,6 +314,7 @@ function saveParty() {
   const data = {
     code: H.code,
     seats: H.seats.map((s) => ({ cid: s.cid, name: s.name })),
+    mode: H.mode,
     options: H.options,
     phase: H.phase,
     count: H.count,
@@ -276,8 +334,9 @@ function loadParty() {
     if (!data || !isValidCode(data.code) || !Array.isArray(data.seats) || !data.seats.length) return null;
     const party = freshParty();
     party.code = data.code;
-    party.seats = data.seats.slice(0, MAX_PLAYERS).map((s, i) => ({ cid: String(s.cid), name: cleanText(s.name, 20) || `Player ${i + 1}`, peer: null, connected: i === 0, heard: 0 }));
-    party.options = { difficulty: cleanDifficulty(data.options?.difficulty), pack: cleanPack(data.options?.pack), turn: cleanTurn(data.options?.turn) };
+    party.seats = data.seats.slice(0, MAX_PLAYERS).map((s, i) => ({ cid: String(s.cid), name: cleanText(s.name, 20) || `Player ${i + 1}`, peer: null, connected: i === 0, heard: 0, awaySince: 0 }));
+    party.mode = data.mode === "race" ? "race" : "turns";
+    party.options = { difficulty: cleanDifficulty(data.options?.difficulty), pack: cleanPack(data.options?.pack), turn: cleanTurn(data.options?.turn), limit: cleanLimit(data.options?.limit) };
     party.count = Number(data.count) || 0;
     party.replay = data.replay ? cleanReplay(data.replay) : null;
     const seed = data.game ? parseSeed(data.game.seed) : null;
@@ -339,6 +398,8 @@ function snapshot(you) {
       score: state ? liveScore(state, i) : 0,
       pairs: state ? state.players[i]?.pairs ?? 0 : 0,
     })),
+    mode: H.mode,
+    lastUnranked: H.lastUnranked,
     options: H.options,
     shape: state ? { count: state.cards.length, cols: state.cols, rows: state.rows } : null,
     current: state ? state.current : -1,
@@ -355,9 +416,10 @@ function snapshot(you) {
 
 function broadcast() {
   if (!H) return;
-  if (role === "host") renderParty(snapshot(0));
+  const make = H.phase === "race" ? raceSnapshot : snapshot;
+  if (role === "host") (H.phase === "race" ? renderRace : renderParty)(make(0));
   H.seats.forEach((s, i) => {
-    if (i > 0 && s.peer) hostConn?.send(snapshot(i), s.peer);
+    if (i > 0 && s.peer) hostConn?.send(make(i), s.peer);
   });
 }
 
@@ -418,6 +480,7 @@ function hostTick() {
     const events = advance(H.game.state, gameTime());
     if (events.length) handleEvents(events);
   }
+  if (H.phase === "race" && !H.race.over) checkRaceOver();
 }
 
 function seatOf(peer) {
@@ -432,9 +495,15 @@ function guestJoined(peer, metadata) {
     H.seats[i].peer = peer;
     H.seats[i].connected = true;
     H.seats[i].heard = Date.now();
+    H.seats[i].awaySince = 0;
     if (H.phase === "game") handleEvents(logEntry(H, [gameTime(), JOIN, i]));
   } else if (H.phase === "lobby" && H.seats.length < MAX_PLAYERS) {
-    H.seats.push({ cid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now() });
+    H.seats.push({ cid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), awaySince: 0 });
+    i = H.seats.length - 1;
+  } else if (H.phase === "race" && H.seats.length < MAX_PLAYERS && !H.race.over && Date.now() - H.race.startedAt < RACE_FRESH_MS) {
+    // Late, but inside the ten minutes a ranked race can be joined.
+    H.seats.push({ cid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), awaySince: 0 });
+    H.race.entries.push(blankEntry());
     i = H.seats.length - 1;
   } else {
     hostConn.send({ type: H.phase === "lobby" ? "full" : "started" }, peer);
@@ -452,6 +521,7 @@ function guestGone(peer) {
   const seat = H.seats[i];
   seat.peer = null;
   seat.connected = false;
+  seat.awaySince = Date.now();
   if (H.phase === "lobby") H.seats.splice(i, 1);
   else if (H.phase === "game") handleEvents(logEntry(H, [gameTime(), LEAVE, i]));
   saveParty();
@@ -459,15 +529,23 @@ function guestGone(peer) {
 }
 
 function hostMessage({ message, from }) {
+  if (!H || !message || typeof message !== "object") return;
   const i = seatOf(from);
   if (i > 0) H.seats[i].heard = Date.now();
   switch (message.type) {
     case "hello":
       if (message.v !== PROTOCOL_VERSION) hostConn.send({ type: "reload" }, from);
-      else if (i > 0) hostConn.send(snapshot(i), from);
+      else if (i > 0 && H.phase === "race") {
+        // A guest back after a drop, or joining late: the race it is in.
+        hostConn.send(raceStart(), from);
+        hostConn.send(raceSnapshot(i), from);
+      } else if (i > 0) hostConn.send(snapshot(i), from);
       break;
     case "flip":
       if (i > 0 && Number.isInteger(message.card)) hostFlip(i, message.card);
+      break;
+    case "progress":
+      if (i > 0) hostProgress(i, message);
       break;
     case "bye":
       guestGone(from);
@@ -552,20 +630,29 @@ function hostStartGame() {
 function hostAgain() {
   if (!H) return;
   H.seats = H.seats.filter((s, i) => i === 0 || s.connected);
+  if (H.race) H.lastUnranked = !H.race.ranked;
+  stopRaceLocal();
   H.phase = "lobby";
   H.game = null;
+  H.race = null;
   saveParty();
   broadcast();
 }
 
 let leaveArmed = 0;
 function hostLeave() {
-  if (H?.phase === "game" && Date.now() - leaveArmed > 3000) {
+  if ((H?.phase === "game" || (H?.phase === "race" && !H.race.over)) && Date.now() - leaveArmed > 3000) {
     leaveArmed = Date.now();
     $("partyLeaveLabel").textContent = "Tap again to end the party";
-    setTimeout(() => ($("partyLeaveLabel").textContent = "Leave"), 3000);
+    $("raceLeaveLabel").textContent = "Tap again to end the race";
+    setTimeout(() => {
+      $("partyLeaveLabel").textContent = "Leave";
+      $("raceLeaveLabel").textContent = "Leave";
+    }, 3000);
     return;
   }
+  const racing = H?.phase === "race";
+  stopRaceLocal({ abandon: true });
   stopHosting();
   H = null;
   role = null;
@@ -575,7 +662,123 @@ function hostLeave() {
     // Nothing kept.
   }
   wakeLock(false);
-  showChoose();
+  racing ? goHome() : showChoose();
+}
+
+/* ---- races: the host ---- */
+
+let starting = false;
+
+const raceTotal = () => H.race.total;
+
+// What every guest is told when a race begins, or when one joins it late.
+function raceStart() {
+  const r = H.race;
+  const left = Math.max(0, r.startedAt + COUNTDOWN_MS - Date.now());
+  return {
+    type: "race_start",
+    n: r.n,
+    ranked: r.ranked,
+    ...(r.ranked ? { race_id: r.id } : { seed: r.seed }),
+    difficulty: r.options.difficulty,
+    pack: r.options.pack,
+    turn: r.options.turn,
+    limit: r.options.limit,
+    startIn: left,
+  };
+}
+
+function raceSnapshot(you) {
+  const r = H.race;
+  return {
+    type: "race",
+    n: r.n,
+    ranked: r.ranked,
+    over: r.over,
+    you,
+    total: r.total,
+    players: H.seats.map((s, i) => ({ name: s.name, connected: s.connected, ...r.entries[i] })),
+  };
+}
+
+async function hostStartRace() {
+  if (!H || H.phase !== "lobby" || starting) return;
+  H.seats = H.seats.filter((s, i) => i === 0 || s.connected);
+  if (H.seats.length < 2) return;
+  starting = true;
+  broadcast();
+  const o = { ...H.options };
+  let run = null;
+  let seed = null;
+  let raceId = null;
+  try {
+    const r = await api.startRun({ difficulty: o.difficulty, pack: o.pack, turn: o.turn, limit: o.limit, race: true });
+    seed = parseSeed(r.seed);
+    raceId = r.race_id;
+    if (seed && isRaceId(raceId) && r.run_id) run = { id: r.run_id };
+    else seed = null;
+  } catch {
+    // Offline, refused, or the migration is not applied: an unranked race.
+  }
+  starting = false;
+  if (!H || H.phase !== "lobby" || role !== "host") return;
+  // Anyone who left while the server was asked is not in the race.
+  H.seats = H.seats.filter((s, i) => i === 0 || s.connected);
+  if (H.seats.length < 2) {
+    broadcast();
+    return;
+  }
+
+  const ranked = Boolean(run);
+  seed ??= newSeed(o.difficulty, o.pack);
+  H.count += 1;
+  H.lastUnranked = false;
+  H.race = {
+    n: H.count,
+    ranked,
+    id: ranked ? raceId : null,
+    seed: seed.text,
+    options: { difficulty: seed.difficulty, pack: seed.pack, turn: o.turn, limit: o.limit },
+    total: DIFFICULTIES[seed.difficulty].pairs,
+    startedAt: Date.now(),
+    over: false,
+    entries: H.seats.map(() => blankEntry()),
+  };
+  H.phase = "race";
+  saveParty();
+  hostConn?.send(raceStart());
+  launchRace({
+    n: H.race.n,
+    ranked,
+    startIn: COUNTDOWN_MS,
+    getRun: async () => ({ seed: seed.text, run, turn: o.turn, limit: o.limit }),
+  });
+  broadcast();
+}
+
+// A player's progress, from a guest or from the host's own game.
+function hostProgress(i, m) {
+  if (H?.phase !== "race" || !H.race || i >= H.race.entries.length) return;
+  const p = cleanProgress(m, raceTotal());
+  if (!p || p.n !== H.race.n) return;
+  if (!applyProgress(H.race.entries[i], p)) return;
+  checkRaceOver();
+  broadcast();
+}
+
+function checkRaceOver() {
+  const r = H.race;
+  if (r.over) return;
+  if (allDone(H.seats, r.entries, Date.now())) {
+    r.over = true;
+    broadcast();
+  }
+}
+
+function hostEndRace() {
+  if (H?.phase !== "race" || H.race.over) return;
+  H.race.over = true;
+  broadcast();
 }
 
 /* ---- guest ---- */
@@ -602,7 +805,8 @@ function cleanSnapshot(m) {
     game: int(m.game, 0, 1e6),
     you: int(m.you, 0, players.length - 1),
     players,
-    options: { difficulty: cleanDifficulty(m.options?.difficulty), pack: cleanPack(m.options?.pack), turn: cleanTurn(m.options?.turn) },
+    mode: m.mode === "race" ? "race" : "turns",
+    options: { difficulty: cleanDifficulty(m.options?.difficulty), pack: cleanPack(m.options?.pack), turn: cleanTurn(m.options?.turn), limit: cleanLimit(m.options?.limit) },
     current: int(m.current, -1, players.length - 1),
     caption: cleanText(m.caption, 120),
     turnMs: int(m.turnMs, 0, Math.max(...TURN_LIMITS) * 1000),
@@ -725,11 +929,22 @@ async function attempt(next) {
   guest.addEventListener("message", ({ detail: { message } }) => {
     if (guest !== mine) return;
     lastHeard = Date.now();
+    if (!message || typeof message !== "object") return;
     if (message.type === "state") {
       const snap = cleanSnapshot(message);
-      if (snap) renderParty(snap);
+      if (snap) {
+        // The host is back in the lobby: the race is over for everyone.
+        if (snap.phase === "lobby" && myRace) stopRaceLocal();
+        renderParty(snap);
+      }
+    } else if (message.type === "race_start") {
+      const start = cleanRaceStart(message);
+      if (start && start.n !== myRace?.n) guestRace(start);
+    } else if (message.type === "race") {
+      const snap = cleanRaceSnapshot(message);
+      if (snap && snap.n === myRace?.n) renderRace(snap);
     } else if (message.type === "full") renderStatus({ status: "error", message: "This party is full: four players at most." });
-    else if (message.type === "started") renderStatus({ status: "error", message: "That game has already started. Join when it is back in the lobby." });
+    else if (message.type === "started") renderStatus({ status: "error", message: "That game has already started. Join when it is back in the lobby. A race can be joined for ten minutes." });
     else if (message.type === "reload") renderStatus({ status: "error", message: "The host is on a newer version. Reload this page to join." });
   });
 
@@ -749,6 +964,8 @@ async function attempt(next) {
   staleTimer = setInterval(() => {
     if (guest?.status !== "connected") return;
     guest.send({ type: "ping" });
+    // Said again every second, so progress lost in a drop is not lost for good.
+    if (myRace?.last) guest.send(myRace.last);
     $("partyStale").hidden = Date.now() - lastHeard < STALE_MS;
   }, 1000);
 }
@@ -795,6 +1012,8 @@ function onGuestStatus(mine, detail) {
 }
 
 function guestLeave() {
+  const racing = Boolean(myRace);
+  stopRaceLocal({ abandon: true });
   attemptId++;
   clearTimeout(prefetchTimer);
   prefetch = null;
@@ -805,7 +1024,186 @@ function guestLeave() {
   store.remove(LAST_CODE_KEY);
   session.remove();
   wakeLock(false);
-  showChoose();
+  racing ? goHome() : showChoose();
+}
+
+// Back to the solo card, with any saved solo game ready to resume.
+const goHome = () => document.dispatchEvent(new CustomEvent("memy:home"));
+
+/* ---- races: both ends ---- */
+
+const isRaceId = (v) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+
+let myRace = null; // this device's part: { n, ranked, state, until, getRun, run, ready, error, last }
+let raceSnap = null; // the latest standings
+let raceTimer = null;
+
+// A race starts here: the countdown runs while this device gets its own
+// board (the host already has it). `getRun` resolves to
+// { seed, run, turn, limit }; it throws, with a reason to show, if a ranked
+// guest cannot be given a run.
+function launchRace({ n, ranked, startIn, getRun }) {
+  clearInterval(raceTimer);
+  // A solo game on screen is kept, not lost, by pausing it.
+  pause();
+  raceSnap = null;
+  myRace = { n, ranked, state: "count", until: performance.now() + startIn, getRun, run: null, ready: false, error: "", last: null };
+  showView("party");
+  fetchRun();
+  raceTimer = setInterval(raceTick, 100);
+  renderRacePanel();
+}
+
+async function fetchRun() {
+  const mine = myRace;
+  mine.error = "";
+  mine.ready = false;
+  renderRacePanel();
+  try {
+    mine.run = await mine.getRun();
+    mine.ready = true;
+  } catch (err) {
+    if (myRace !== mine) return;
+    mine.error = raceErrorText(err);
+  }
+  if (myRace === mine) raceTick();
+}
+
+function raceErrorText(err) {
+  switch (err?.code) {
+    case "race_full":
+      return "That race is full: four players at most.";
+    case "race_over":
+      return "That race started more than ten minutes ago, so it can no longer be joined.";
+    case "no_race":
+      return "The server does not know that race.";
+    case "offline":
+      return "Joining a ranked race needs a connection.";
+    default:
+      return err?.message || "Could not join the ranked race.";
+  }
+}
+
+function raceTick() {
+  const mine = myRace;
+  if (!mine || mine.state !== "count") return;
+  if (mine.ready && performance.now() >= mine.until) {
+    clearInterval(raceTimer);
+    mine.state = "play";
+    const { seed, run, turn, limit } = mine.run;
+    startRaceGame({ seed, turn, limit, run, onProgress: myProgress });
+    renderRacePanel();
+    return;
+  }
+  renderRacePanel();
+}
+
+// This player's game reporting in: to the host's standings directly, or over
+// the channel.
+function myProgress(p) {
+  const mine = myRace;
+  if (!mine || mine.state !== "play") return;
+  const msg = { type: "progress", n: mine.n, ...p };
+  mine.last = msg;
+  if (role === "host") hostProgress(0, msg);
+  else guest?.send(msg);
+}
+
+// The host's start has arrived at a guest.
+function guestRace(start) {
+  const ranked = start.ranked;
+  launchRace({
+    n: start.n,
+    ranked,
+    startIn: start.startIn,
+    getRun: ranked
+      ? async () => {
+          const r = await api.joinRace(start.raceId);
+          const seed = parseSeed(r.seed);
+          if (!seed) throw new Error("The server sent a board this version cannot deal.");
+          return { seed: seed.text, run: { id: r.run_id }, turn: cleanTurn(r.turn), limit: cleanLimit(r.limit) };
+        }
+      : async () => ({ seed: start.seed, run: null, turn: start.turn, limit: start.limit }),
+  });
+}
+
+// The race is over for this device, or it left: the standings go, a game in
+// play carries on as an ordinary one (or is dropped, on leaving).
+function stopRaceLocal({ abandon = false } = {}) {
+  clearInterval(raceTimer);
+  const had = myRace;
+  myRace = null;
+  raceSnap = null;
+  $("raceBar").hidden = true;
+  $("resultRace").hidden = true;
+  if (had || abandon) endRace({ abandon });
+}
+
+const STATE_TEXT = { joining: "getting ready", playing: "playing", done: "finished", time: "time up", quit: "stopped" };
+
+function racePlayersHtml(snap) {
+  return rankPlayers(snap.players)
+    .map(({ index, rank }) => {
+      const p = snap.players[index];
+      const bits = [];
+      if (index === snap.you) bits.push("you");
+      if (index === 0) bits.push("host");
+      if (!p.connected && !FINISHED.has(p.state)) bits.push("away");
+      const detail =
+        p.state === "joining"
+          ? STATE_TEXT.joining
+          : `${p.score} · ${p.pairs}/${snap.total} pairs${FINISHED.has(p.state) ? ` · ${STATE_TEXT[p.state]}${p.state === "done" ? ` in ${formatTime(p.ms)}` : ""}` : ""}`;
+      const classes = [index === snap.you ? "me" : "", p.connected || FINISHED.has(p.state) ? "" : "away", snap.over && rank === 1 ? "lead" : ""].filter(Boolean).join(" ");
+      return `<li class="${classes}"><span class="pl-name">${rank}. ${escapeHtml(p.name)}${bits.length ? ` <small>(${bits.join(", ")})</small>` : ""}</span><span class="pl-score">${detail}</span></li>`;
+    })
+    .join("");
+}
+
+// Draws the standings wherever they show: the race panel, the strip over
+// the board, and under the result. On both ends.
+function renderRace(snap) {
+  raceSnap = snap;
+  const html = racePlayersHtml(snap);
+  $("raceMini").innerHTML = html;
+  $("raceResult").innerHTML = html;
+  $("raceBarChip").textContent = snap.ranked ? "Ranked race" : "Unranked race";
+  $("raceResultChip").textContent = snap.ranked ? "Ranked race" : "Unranked race";
+  // Shown only while a game of this race is the one on screen.
+  $("raceBar").hidden = !(myRace?.state === "play");
+  renderRacePanel();
+}
+
+function renderRacePanel() {
+  if (currentView() !== "party" || !myRace) return;
+  showPanel("partyRace");
+  const host = role === "host";
+  document.querySelectorAll("#party .host-only").forEach((el) => (el.hidden = !host));
+  document.querySelectorAll("#party .guest-only").forEach((el) => (el.hidden = host));
+
+  const snap = raceSnap;
+  const over = snap?.over === true;
+  const left = Math.max(0, myRace.until - performance.now());
+  $("raceTitle").textContent = over ? "Final standings" : "Race";
+  $("raceChip").textContent = myRace.ranked ? "Ranked" : "Unranked, not scored";
+  $("raceChip").classList.toggle("muted", !myRace.ranked);
+  $("raceCount").textContent = myRace.error
+    ? ""
+    : myRace.state === "count"
+      ? left > 0
+        ? `Starting in ${Math.ceil(left / 1000)}.`
+        : "Getting your board."
+      : over
+        ? "The race is over."
+        : "The race is on.";
+  $("raceNote").textContent =
+    myRace.error ||
+    (myRace.ranked ? "" : "This race is Unranked: the game server could not be reached, so nothing goes on the leaderboard.");
+  $("raceNote").classList.toggle("error", Boolean(myRace.error));
+  $("raceRetryBtn").hidden = !myRace.error;
+  $("raceStandings").innerHTML = snap ? racePlayersHtml(snap) : "";
+  $("raceBoardBtn").hidden = myRace.state !== "play";
+  $("raceEndBtn").hidden = !host || over;
+  $("raceAgainBtn").hidden = !host || !over;
 }
 
 /* ---- the choose panel ---- */
@@ -825,6 +1223,7 @@ export function openParty() {
   }
   showView("party");
   if (role === "host") broadcast();
+  else if (myRace) renderRacePanel();
 }
 
 // Picks a party back up on load: a host's game in this tab, or a join link.
@@ -864,7 +1263,33 @@ export function initParty({ board: b, replayer: r }) {
     e.preventDefault();
     join($("joinCode").value);
   });
-  $("partyStartBtn").addEventListener("click", hostStartGame);
+  $("partyStartBtn").addEventListener("click", () => (H?.mode === "race" ? hostStartRace() : hostStartGame()));
+  $("pMode").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gamemode]");
+    if (!btn || role !== "host" || H?.phase !== "lobby") return;
+    H.mode = btn.dataset.gamemode === "race" ? "race" : "turns";
+    saveParty();
+    broadcast();
+  });
+  $("raceBoardBtn").addEventListener("click", () => showRaceBoard());
+  $("raceRetryBtn").addEventListener("click", () => myRace?.error && fetchRun());
+  $("raceAgainBtn").addEventListener("click", hostAgain);
+  let endArmed = 0;
+  $("raceEndBtn").addEventListener("click", () => {
+    if (Date.now() - endArmed > 3000) {
+      endArmed = Date.now();
+      $("raceEndLabel").textContent = "Tap again to end the race";
+      setTimeout(() => ($("raceEndLabel").textContent = "End race"), 3000);
+      return;
+    }
+    $("raceEndLabel").textContent = "End race";
+    hostEndRace();
+  });
+  $("raceBarBtn").addEventListener("click", () => {
+    pause();
+    openParty();
+  });
+  $("resultRaceBtn").addEventListener("click", () => openParty());
   $("newCodeBtn").addEventListener("click", () => restartWithFreshCode());
   $("copyJoinBtn").addEventListener("click", async () => {
     const label = $("copyJoinLabel");
@@ -882,6 +1307,7 @@ export function initParty({ board: b, replayer: r }) {
   option("pDifficulty", "difficulty", cleanDifficulty);
   option("pPack", "pack", cleanPack);
   option("pTurn", "turn", cleanTurn);
+  option("pLimit", "limit", cleanLimit);
   document.querySelectorAll("[data-party-leave]").forEach((btn) =>
     btn.addEventListener("click", () => (role === "host" ? hostLeave() : guestLeave()))
   );
