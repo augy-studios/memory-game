@@ -222,6 +222,18 @@ Cloudflare also sees the IP addresses and how much traffic passes, and a
 relayed guest's peers see a Cloudflare address instead of its own. The
 privacy policy should say so.
 
+## Live chat
+
+Every multiplayer game (take-turns parties, races and online matches) has a chat
+button and a Chat switch in Settings. It goes peer to peer over the game's own
+connection, relayed by the host; nothing is sent to or stored on a server and it
+is gone when the game ends. Messages are 140 characters at most, filtered with the
+GFTV word lists and with links removed (`js/chat-core.js`, the same file in every
+uwugames repo), plus one-tap quick reactions. The host cleans and rate limits every
+message (3 per 5 seconds per player) and takes names from its own list. Players can
+mute others on their own device, turn chat off on theirs (the host still relays for
+the others), and the host can remove a guest, who cannot rejoin that session.
+
 ## Online matches
 
 "Find a match" in the party panel pairs a player with strangers. They pick a

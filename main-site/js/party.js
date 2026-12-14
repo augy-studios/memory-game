@@ -28,6 +28,15 @@
 // it, and nothing is submitted. A guest cannot fall back, since only the
 // server can give it a run: it sees why, and can retry.
 //
+// Live chat rides the same channel (js/chat.js, js/chatrelay.js):
+//
+//   { type: "chat", text }          guest to host: raw text
+//   { type: "chat", from, name, text, mine }
+//                                   host to every guest: cleaned and rate
+//                                   limited by the host, names from its list
+//   { type: "chatSlow" }            host to a guest sending too fast
+//   { type: "kicked" }              host to a guest it removed
+//
 // Messages for a race, beyond hello, state, bye, ping, full and started:
 //
 //   { type: "race_start", n, ranked, race_id | seed, difficulty, pack,
@@ -51,6 +60,9 @@ import {
   normaliseCode,
 } from "./p2p.js";
 import { qrToSvg } from "./qr.js";
+import { chatActive, chatIncoming, chatReset, chatRoster, chatSlowDown, initChat } from "./chat.js";
+import { cleanChat } from "./chat-core.js";
+import { makeChatRelay } from "./chatrelay.js";
 import { api, clientKey } from "./api.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { endRace, pause, showRaceBoard, startRaceGame } from "./game.js";
@@ -145,6 +157,20 @@ const STATUS_TEXT = {
 
 const UPDATED_TEXT = "This game was updated. Reload to play together.";
 
+// Writes a list only when it changed: lists are redrawn many times a second,
+// and a button replaced between press and release never gets its click.
+function setHtml(el, html) {
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
+}
+
+// The host's remove button, next to each guest.
+function kickButton(i, name) {
+  if (role !== "host" || i < 1) return "";
+  return `<button type="button" class="kick-btn" data-kick="${i}" aria-label="Remove ${escapeHtml(name)}">Remove</button>`;
+}
+
 function renderStatus(detail) {
   let text = detail.status === "error" ? detail.message : STATUS_TEXT[detail.status] ?? "";
   if (detail.relay && detail.status === "connecting") text = "Trying another route.";
@@ -154,6 +180,7 @@ function renderStatus(detail) {
   $("reloadBtn").hidden = !(role === "guest" && detail.status === "error" && detail.message === UPDATED_TEXT);
   // A match that cannot be joined: back to the search.
   $("searchAgainBtn").hidden = !(onlineMatch && role === "guest" && (detail.status === "error" || detail.status === "unreachable"));
+  chatActive(role !== null && (detail.status === "connected" || (role === "host" && detail.status === "waiting")));
   if (detail.status === "connected" || detail.status === "waiting") wakeLock(true);
   if (detail.status === "idle") wakeLock(false);
 }
@@ -185,6 +212,7 @@ let drawn = { game: -1, pulse: -1, sig: "" };
 // Draws only while the party is on screen: a snapshot arriving while
 // somebody watches the replay must not pull them away from it.
 function renderParty(snap) {
+  chatRoster(snap.players.map((p) => p.name), snap.you);
   if (snap.phase === "over") lastReplay = snap.replay ? cleanReplay(snap.replay) : null;
   if (currentView() !== "party") return;
   const host = role === "host";
@@ -200,14 +228,14 @@ function renderParty(snap) {
       const turn = snap.phase === "game" && i === snap.current;
       return `<li class="${turn ? "turn" : ""}${p.connected ? "" : " away"}"><span class="pl-name">${escapeHtml(p.name)}${
         bits.length ? ` <small>(${bits.join(", ")})</small>` : ""
-      }</span><span class="pl-score">${snap.phase === "lobby" ? "" : `${p.score} · ${p.pairs} pairs`}</span></li>`;
+      }</span><span class="pl-score">${snap.phase === "lobby" ? "" : `${p.score} · ${p.pairs} pairs`}${kickButton(i, p.name)}</span></li>`;
     })
     .join("");
 
   if (snap.phase === "lobby") {
     showPanel("partyLobby");
     renderMatchFound();
-    $("lobbyPlayers").innerHTML = players;
+    setHtml($("lobbyPlayers"), players);
     $("lobbyCount").textContent = `${snap.players.length} of ${MAX_PLAYERS} players`;
     const o = snap.options;
     const press = (id, attr, value) =>
@@ -267,7 +295,7 @@ function renderParty(snap) {
       drawn.pulse = snap.pulse.n;
       board.pulse(snap.pulse.cards, snap.pulse.kind);
     }
-    $("partyPlayers").innerHTML = players;
+    setHtml($("partyPlayers"), players);
     $("partyTurn").textContent = mine ? "Your turn." : `${snap.players[snap.current]?.name ?? ""}'s turn.`;
     $("partyTurn").classList.toggle("mine", mine);
     $("partyCaption").textContent = snap.caption;
@@ -512,6 +540,13 @@ function seatOf(peer) {
 function guestJoined(peer, metadata) {
   const cid = typeof metadata?.cid === "string" ? metadata.cid.slice(0, 32) : "";
   const name = cleanText(metadata?.name, 20);
+  if (chatRelay.isBanned(peer, cid)) {
+    // Removed by the host: not let back in for the rest of this session.
+    hostConn.send({ type: "kicked" }, peer);
+    const link = hostConn.links.get(peer);
+    setTimeout(() => link && hostConn.drop(link), 300);
+    return;
+  }
   let i = cid ? H.seats.findIndex((s, j) => j > 0 && s.cid === cid) : -1;
   if (i > 0) {
     H.seats[i].peer = peer;
@@ -551,6 +586,50 @@ function guestGone(peer) {
   broadcast();
 }
 
+/* ---- chat and kicking: the host ---- */
+
+let chatRelay = makeChatRelay();
+
+// A message from seat i (0 is the host's own): cleaned and rate limited here,
+// then sent to every guest, the sender included, and shown on the host.
+function hostChat(i, raw) {
+  const seat = H?.seats[i];
+  if (!seat) return;
+  const res = chatRelay.accept(seat.cid || seat.peer || "host", raw);
+  if (res.kind === "drop") return;
+  if (res.kind === "slow") {
+    if (i === 0) chatSlowDown();
+    else if (seat.peer) hostConn?.send({ type: "chatSlow" }, seat.peer);
+    return;
+  }
+  // The name is the host's own record of the seat, never the message's.
+  const msg = { type: "chat", from: i, name: seat.name, text: res.text };
+  H.seats.forEach((s, j) => {
+    if (j > 0 && s.peer) hostConn?.send({ ...msg, mine: j === i }, s.peer);
+  });
+  chatIncoming({ name: seat.name, text: res.text, mine: i === 0 });
+}
+
+// Removes a guest: told, dropped, seat freed as when it leaves, and refused
+// (peer id and client key) from then on.
+function hostKick(i) {
+  const seat = H?.seats[i];
+  if (!seat || i < 1) return;
+  const peer = seat.peer;
+  chatRelay.ban(peer, seat.cid);
+  if (peer) {
+    hostConn?.send({ type: "kicked" }, peer);
+    const link = hostConn?.links.get(peer);
+    setTimeout(() => link && hostConn.drop(link), 300);
+    guestGone(peer);
+  } else {
+    // Away already: only the seat goes (in a game it stays, marked away).
+    if (H.phase === "lobby") H.seats.splice(i, 1);
+    saveParty();
+    broadcast();
+  }
+}
+
 function hostMessage({ message, from }) {
   if (!H || !message || typeof message !== "object") return;
   const i = seatOf(from);
@@ -569,6 +648,9 @@ function hostMessage({ message, from }) {
       break;
     case "progress":
       if (i > 0) hostProgress(i, message);
+      break;
+    case "chat":
+      if (i > 0) hostChat(i, message.text);
       break;
     case "bye":
       guestGone(from);
@@ -702,6 +784,8 @@ function hostLeave() {
   H = null;
   role = null;
   onlineMatch = null;
+  chatRelay = makeChatRelay();
+  chatReset();
   try {
     sessionStorage.removeItem(PARTY_KEY);
   } catch {
@@ -1000,7 +1084,12 @@ async function attempt(next) {
     } else if (message.type === "race") {
       const snap = cleanRaceSnapshot(message);
       if (snap && snap.n === myRace?.n) renderRace(snap);
-    } else if (message.type === "full") renderStatus({ status: "error", message: "This party is full: four players at most." });
+    } else if (message.type === "chat") {
+      const text = cleanChat(message.text);
+      if (text !== null) chatIncoming({ name: cleanText(message.name, 20) || "Player", text, mine: message.mine === true });
+    } else if (message.type === "chatSlow") chatSlowDown();
+    else if (message.type === "kicked") onKicked();
+    else if (message.type === "full") renderStatus({ status: "error", message: "This party is full: four players at most." });
     else if (message.type === "started") renderStatus({ status: "error", message: "That game has already started. Join when it is back in the lobby. A race can be joined for ten minutes." });
     else if (message.type === "reload") renderStatus({ status: "error", message: UPDATED_TEXT });
   });
@@ -1078,7 +1167,14 @@ function onGuestStatus(mine, detail) {
   }
 }
 
+function onKicked() {
+  guestLeave();
+  showChoose(); // also after a race, which leaves for the home card
+  renderStatus({ status: "error", message: "The host removed you from the game." });
+}
+
 function guestLeave() {
+  chatReset();
   clearTimeout(joinRetryTimer);
   onlineMatch = null;
   const racing = Boolean(myRace);
@@ -1223,7 +1319,7 @@ function racePlayersHtml(snap) {
           ? STATE_TEXT.joining
           : `${p.score} · ${p.pairs}/${snap.total} pairs${FINISHED.has(p.state) ? ` · ${STATE_TEXT[p.state]}${p.state === "done" ? ` in ${formatTime(p.ms)}` : ""}` : ""}`;
       const classes = [index === snap.you ? "me" : "", p.connected || FINISHED.has(p.state) ? "" : "away", snap.over && rank === 1 ? "lead" : ""].filter(Boolean).join(" ");
-      return `<li class="${classes}"><span class="pl-name">${rank}. ${escapeHtml(p.name)}${bits.length ? ` <small>(${bits.join(", ")})</small>` : ""}</span><span class="pl-score">${detail}</span></li>`;
+      return `<li class="${classes}"><span class="pl-name">${rank}. ${escapeHtml(p.name)}${bits.length ? ` <small>(${bits.join(", ")})</small>` : ""}</span><span class="pl-score">${detail}${snap.over ? "" : kickButton(index, p.name)}</span></li>`;
     })
     .join("");
 }
@@ -1232,9 +1328,10 @@ function racePlayersHtml(snap) {
 // the board, and under the result. On both ends.
 function renderRace(snap) {
   raceSnap = snap;
+  chatRoster(snap.players.map((p) => p.name), snap.you);
   const html = racePlayersHtml(snap);
-  $("raceMini").innerHTML = html;
-  $("raceResult").innerHTML = html;
+  setHtml($("raceMini"), html);
+  setHtml($("raceResult"), html);
   $("raceBarChip").textContent = snap.ranked ? "Ranked race" : "Unranked race";
   $("raceResultChip").textContent = snap.ranked ? "Ranked race" : "Unranked race";
   // Shown only while a game of this race is the one on screen.
@@ -1269,7 +1366,7 @@ function renderRacePanel() {
     (myRace.ranked ? "" : "This race is Unranked: the game server could not be reached, so nothing goes on the leaderboard.");
   $("raceNote").classList.toggle("error", Boolean(myRace.error));
   $("raceRetryBtn").hidden = !myRace.error;
-  $("raceStandings").innerHTML = snap ? racePlayersHtml(snap) : "";
+  setHtml($("raceStandings"), snap ? racePlayersHtml(snap) : "");
   $("raceBoardBtn").hidden = myRace.state !== "play";
   $("raceEndBtn").hidden = !host || over;
   $("raceAgainBtn").hidden = !host || !over;
@@ -1477,6 +1574,17 @@ export function initParty({ board: b, replayer: r }) {
   $("matchBtn").addEventListener("click", startSearch);
   $("searchCancelBtn").addEventListener("click", cancelOnline);
   $("reloadBtn").addEventListener("click", () => window.location.reload());
+  initChat({
+    send: (text) => (role === "host" ? hostChat(0, text) : role === "guest" && guest?.send({ type: "chat", text })),
+  });
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest?.("[data-kick]");
+    if (!btn || role !== "host" || !H) return;
+    const seat = H.seats[Number(btn.dataset.kick)];
+    if (!seat || !window.confirm(`Remove ${seat.name}?`)) return;
+    const i = H.seats.indexOf(seat); // the list may have moved meanwhile
+    if (i > 0) hostKick(i);
+  });
   $("searchAgainBtn").addEventListener("click", () => {
     if (role === "host") hostLeave();
     else if (role === "guest") guestLeave();

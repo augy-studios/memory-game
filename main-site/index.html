@@ -495,6 +495,13 @@
                 <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
             </button>
 
+            <p class="modal-section-label">Multiplayer</p>
+            <button id="chatToggle" class="setting-toggle" type="button" role="switch" aria-checked="true">
+                <span>Live chat in multiplayer games</span>
+                <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
+            </button>
+            <p class="mode-note">Chat goes between the players only and is never stored. Words are filtered. Off hides chat on this device.</p>
+
             <p class="modal-section-label">Difficulty</p>
             <div class="mode-toggle quarters" id="difficultyToggle">
                 <button class="mode-btn" type="button" data-difficulty="easy" aria-pressed="false">Easy</button>
@@ -560,6 +567,28 @@
             <div class="swatch-grid" id="swatchGrid"></div>
         </div>
     </div>
+
+    <!-- Live chat, for party games, races and online matches. -->
+    <button id="chatBtn" class="chat-btn" type="button" aria-expanded="false" aria-controls="chatPanel" aria-label="Open chat" title="Chat" hidden>
+        <span id="chatBadge" class="chat-badge" hidden></span>
+    </button>
+    <section id="chatPanel" class="chat-panel glass" role="region" aria-label="Chat" hidden>
+        <div class="chat-head">
+            <h2>Chat</h2>
+            <button id="chatClose" class="icon-btn small" type="button" aria-label="Close chat"></button>
+        </div>
+        <div id="chatRoster" class="chat-roster"></div>
+        <ol id="chatLog" class="chat-log" role="log" aria-live="polite" aria-label="Messages"></ol>
+        <div id="chatQuick" class="chat-quick"></div>
+        <form id="chatForm" class="chat-form" autocomplete="off">
+            <label for="chatInput" class="visually-hidden">Message</label>
+            <input id="chatInput" class="field" type="text" maxlength="140" placeholder="Say something" enterkeyhint="send">
+            <span id="chatCount" class="chat-count" aria-hidden="true"></span>
+            <button class="btn btn-primary" type="submit">Send</button>
+        </form>
+        <p id="chatNote" class="chat-note" role="status" aria-live="polite"></p>
+        <button id="chatOffBtn" class="chat-off" type="button">Turn chat off</button>
+    </section>
 
     <script type="module" src="/js/app.js"></script>
 </body>
