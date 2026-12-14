@@ -606,6 +606,7 @@ code {
 .party-status { min-height: 1.5em; }
 .card .party-status.error { color: var(--error); }
 #partyChoose,
+#partySearch,
 #partyLobby,
 #partyGame,
 #partyRace,
@@ -628,6 +629,7 @@ code {
   border-top: 1px solid var(--surface-border);
 }
 .join-form .field-label { grid-column: 1 / -1; text-align: left; }
+.match-form { grid-template-columns: 1fr auto; }
 .lobby-code {
   display: flex;
   flex-direction: column;
@@ -1072,6 +1074,7 @@ code {
   .mode-toggle.thirds .mode-btn { font-size: 0.78rem; padding: 8px 4px; }
   .join-form { grid-template-columns: 1fr 1fr; }
   .join-form .btn { grid-column: 1 / -1; }
+  .match-form { grid-template-columns: 1fr; }
   .code-big { font-size: 2rem; }
   .update-notice-inner { flex-wrap: wrap; }
   .update-notice p { flex-basis: 100%; }

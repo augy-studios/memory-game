@@ -222,6 +222,28 @@ Cloudflare also sees the IP addresses and how much traffic passes, and a
 relayed guest's peers see a Cloudflare address instead of its own. The
 privacy policy should say so.
 
+## Online matches
+
+"Find a match" in the party panel pairs a player with strangers. They pick a
+size, 2 to 4 players (a host and up to three guests, as for a race), and
+`js/matchmaking.js` polls `POST /api/match` about every two seconds. The
+queue is one table shared by every uwugames app (`uwugames_matchmaking`,
+migration 003); only players who chose the same size are matched, by skill
+first. **Skill** is the browser's percentile (0 to 1, 1 best) of its best
+leaderboard score among every name's best, worked out on the server from the
+runs that `client_key` started (`uwumemy_match_skill`, migration 004, called
+by `api/_lib/skill.js`; the browser never sends it). No game on the board
+means unrated, counted as 0.5, and so does the function not being applied
+yet. The window starts at plus or minus 0.1 and widens until, after **30
+seconds**, anyone matches. The longest waiting player hosts, with a fresh
+code and their own race options (board, pictures, turn and game clock), which
+the others see on "Match found". The match is a race, so it is ranked: if
+the ranked start fails, the usual Unranked fallback applies. The host starts
+the race once everyone is in, or after 30 seconds with at least one guest;
+nobody joining stops the match with "Search again". A guest retries
+`peer-unavailable` every 2 seconds for 20 seconds while the host registers.
+The display name is the leaderboard name saved in Settings, else "Player".
+
 ## Offline and updates
 
 Everything the site serves is precached on the first visit: the page, every

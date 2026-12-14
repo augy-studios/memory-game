@@ -64,6 +64,17 @@ Without the Supabase variables the site still works in full; the API answers
 links. Without the Cloudflare ones, `/api/turn` answers 503 and party games
 stay STUN only, exactly as before the relay.
 
+## Online matches
+
+"Find a match" pairs strangers over the party's peer to peer pairing, as a
+ranked race; `main-site/README.md` says how. Skill comes from the browser's
+own games on the best-score board (`migrations/004_uwumemy_match_skill.sql`),
+and the match window widens to anyone after 30 seconds. Run
+`migrations/003_uwugames_matchmaking.sql` (the queue every uwugames app
+shares, already applied; safe to run again) and `004`; without 004, searches
+run unrated. **Add by hand in the Vercel Firewall**: a rule for `/api/match`,
+keyed by IP, 120 requests per 60 seconds, action Deny.
+
 ## The relay: cost and emergency stop
 
 Cloudflare bills relayed data sent to clients: the first 1,000 GB a month is

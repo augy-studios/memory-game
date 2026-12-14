@@ -266,7 +266,22 @@
                         <input id="joinName" class="field" type="text" placeholder="Your name" maxlength="20" autocomplete="nickname" spellcheck="false">
                         <button class="btn btn-quiet" type="submit">Join</button>
                     </form>
+                    <div id="matchBlock" class="join-form match-form">
+                        <p class="field-label">Or find players online</p>
+                        <label for="matchSize" class="visually-hidden">Match size</label>
+                        <select id="matchSize" class="field" aria-label="Match size"></select>
+                        <button id="matchBtn" class="btn btn-primary" type="button"><span data-icon="users"></span>Find a match</button>
+                    </div>
                     <button id="partyBackBtn" class="btn btn-quiet pill" type="button"><span data-icon="leave"></span>Back</button>
+                </div>
+
+                <div id="partySearch" hidden>
+                    <h3 id="searchTitle" class="panel-title">Searching for players...</h3>
+                    <p id="searchInfo" class="field-note"></p>
+                    <div class="panel-actions">
+                        <button id="searchAgainBtn" class="btn btn-primary pill" type="button" hidden><span data-icon="refresh"></span>Search again</button>
+                        <button id="searchCancelBtn" class="btn btn-quiet pill" type="button"><span data-icon="leave"></span><span id="searchCancelLabel">Cancel</span></button>
+                    </div>
                 </div>
 
                 <div id="partyLobby" hidden>
@@ -280,6 +295,7 @@
                             <button id="newCodeBtn" class="btn btn-quiet pill" type="button"><span data-icon="refresh"></span>New code</button>
                         </div>
                     </div>
+                    <p id="matchFound" class="field-note" hidden></p>
                     <p class="guest-only field-note">Waiting for the host to start the game.</p>
                     <p class="field-label"><span id="lobbyCount"></span></p>
                     <ol id="lobbyPlayers" class="players"></ol>
