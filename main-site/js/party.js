@@ -66,7 +66,7 @@ import {
 import { qrToSvg } from "./qr.js";
 import { chatActive, chatIncoming, chatReset, chatRoster, chatSlowDown, initChat } from "./chat.js";
 import { cleanChat } from "./chat-core.js";
-import { findSeat, makeChatRelay } from "./chatrelay.js";
+import { findSeat, makeChatRelay, partyFresh } from "./chatrelay.js";
 import { getPlayerId, validPlayerId } from "./player-id.js";
 import { api, clientKey } from "./api.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
@@ -360,6 +360,7 @@ let H = null; // the host's party
 let retriedTaken = false;
 let reopenTries = 0;
 let reopenUntil = 0; // after a reload: keep trying for the same code until then
+let resumedParty = false; // this load is reopening a saved party
 let reopenNote = ""; // shown in the lobby of a reopened match
 let hostTimers = [];
 
@@ -401,6 +402,7 @@ function saveParty() {
     count: H.count,
     game: g && { seed: g.setup.seed.text, turn: g.setup.turn, limit: g.setup.limit, players: g.setup.players, log: g.log, startEpoch: g.startEpoch, at: g.at },
     replay: H.replay,
+    at: Date.now(),
   };
   try {
     sessionStorage.setItem(PARTY_KEY, JSON.stringify(data));
@@ -799,7 +801,9 @@ async function startHosting({ online = null, reopen = null } = {}) {
     const stored = store.get(HOST_CODE_KEY);
     H.code ??= isValidCode(stored) ? stored : generateCode();
     store.set(HOST_CODE_KEY, H.code);
+    if (resumedParty) reopenNote = `Reopened your game. Players can rejoin with code ${H.code}.`;
   }
+  resumedParty = false;
   if (!H.online) autoStarted = true; // only a match that is still forming starts by itself
   showCode(H.code);
   saveParty();
@@ -869,6 +873,7 @@ function stopHosting(linger = false) {
 
 async function restartWithFreshCode({ manual = false } = {}) {
   if (H?.online || H?.reopened) return;
+  reopenNote = "";
   stopHosting();
   store.remove(HOST_CODE_KEY);
   if (H) H.code = null;
@@ -1841,7 +1846,7 @@ export function resumeParty() {
     join(match.code, { online: onlineMatch });
     return true;
   }
-  const saved = (() => {
+  let saved = (() => {
     try {
       return sessionStorage.getItem(PARTY_KEY);
     } catch {
@@ -1849,6 +1854,25 @@ export function resumeParty() {
     }
   })();
   if (saved) {
+    let at = NaN;
+    try {
+      at = JSON.parse(saved).at;
+    } catch {
+      at = NaN;
+    }
+    if (!partyFresh(at)) {
+      // Too old to reopen: forgotten.
+      forgetBans();
+      try {
+        sessionStorage.removeItem(PARTY_KEY);
+      } catch {
+        // Nothing kept.
+      }
+      saved = null;
+    }
+  }
+  if (saved) {
+    resumedParty = true;
     reopenUntil = Date.now() + REOPEN_RETRY_MS * REOPEN_TRIES;
     showView("party");
     startHosting();
@@ -1948,7 +1972,10 @@ export function initParty({ board: b, replayer: r }) {
 
   // The page is going away: tell the guests, so they rejoin the reopened code.
   window.addEventListener("pagehide", () => {
-    if (role === "host" && hostConn) hostConn.send({ type: "host-reload" });
+    if (role !== "host" || !hostConn) return;
+    // Seen now, so a reload inside the window reopens it.
+    if (H && (H.phase === "game" || H.phase === "race" || H.seats.some((s, i) => i > 0 && s.connected))) saveParty();
+    hostConn.send({ type: "host-reload" });
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;

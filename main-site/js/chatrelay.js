@@ -22,6 +22,12 @@ export function parseBannedPids(raw) {
   return list.map(validPlayerId).filter(Boolean).slice(-BANNED_PIDS_CAP);
 }
 
+// A saved party older than this is not reopened by a reload.
+export const PARTY_TTL_MS = 15 * 60 * 1000;
+export function partyFresh(at, now = Date.now()) {
+  return Number.isFinite(at) && now - at >= 0 && now - at < PARTY_TTL_MS;
+}
+
 // The seat a returning guest owns (seat 0 is the host): the same player id,
 // else the same client key unless the seat knows a different player id. -1
 // when none, so a newcomer never takes over another player's seat.

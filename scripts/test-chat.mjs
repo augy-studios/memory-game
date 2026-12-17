@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { CHAT_MAX, cleanChat, makeRateLimit } from "../main-site/js/chat-core.js";
-import { findSeat, makeChatRelay, parseBannedPids, BANNED_PIDS_CAP } from "../main-site/js/chatrelay.js";
+import { findSeat, makeChatRelay, partyFresh, PARTY_TTL_MS, parseBannedPids, BANNED_PIDS_CAP } from "../main-site/js/chatrelay.js";
 import { validPlayerId } from "../main-site/js/player-id.js";
 
 let n = 0;
@@ -139,5 +139,12 @@ ok("seats: a returning guest keeps its own seat, a third device never takes one"
   assert.equal(findSeat(seats, "c3", "pid-cccc-3333"), 3);
   assert.equal(findSeat(seats, "h", "pid-hhhh-0000"), -1);
   assert.equal(findSeat(seats, "", ""), -1);
+});
+ok("a saved party reopens for 15 minutes only", () => {
+  assert.equal(partyFresh(1000, 1000 + 60000), true);
+  assert.equal(partyFresh(1000, 1000 + PARTY_TTL_MS), false);
+  assert.equal(partyFresh(undefined), false);
+  assert.equal(partyFresh("x"), false);
+  assert.equal(partyFresh(5000, 1000), false);
 });
 console.log(`chat ok: ${n} tests passed.`);
