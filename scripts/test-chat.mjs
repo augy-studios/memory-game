@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { CHAT_MAX, cleanChat, makeRateLimit } from "../main-site/js/chat-core.js";
-import { makeChatRelay, parseBannedPids, BANNED_PIDS_CAP } from "../main-site/js/chatrelay.js";
+import { findSeat, makeChatRelay, parseBannedPids, BANNED_PIDS_CAP } from "../main-site/js/chatrelay.js";
 import { validPlayerId } from "../main-site/js/player-id.js";
 
 let n = 0;
@@ -129,5 +129,15 @@ ok("relay: pid bans are capped", () => {
   assert.equal(relay.pids.size, BANNED_PIDS_CAP);
   assert.equal(relay.isBanned("q", "r", idFor(BANNED_PIDS_CAP + 4)), true);
   assert.equal(relay.isBanned("q", "r", idFor(0)), false);
+});
+ok("seats: a returning guest keeps its own seat, a third device never takes one", () => {
+  const seats = [{ cid: "h" }, { cid: "c1", pid: "pid-aaaa-1111" }, { cid: "c2", pid: "pid-bbbb-2222" }, { cid: "c3" }];
+  assert.equal(findSeat(seats, "c1", "pid-aaaa-1111"), 1);
+  assert.equal(findSeat(seats, "zz", "pid-bbbb-2222"), 2);
+  assert.equal(findSeat(seats, "c1", "pid-other-9999"), -1);
+  assert.equal(findSeat(seats, "c1", undefined), -1);
+  assert.equal(findSeat(seats, "c3", "pid-cccc-3333"), 3);
+  assert.equal(findSeat(seats, "h", "pid-hhhh-0000"), -1);
+  assert.equal(findSeat(seats, "", ""), -1);
 });
 console.log(`chat ok: ${n} tests passed.`);

@@ -222,6 +222,12 @@ class Connection extends EventTarget {
 
 /* ---- host ---- */
 
+// Both links carry the same non-empty client key in their metadata.
+function sameClient(a, b) {
+  const key = a?.metadata?.cid;
+  return typeof key === "string" && key !== "" && key === b?.metadata?.cid;
+}
+
 export class Host extends Connection {
   constructor({ maxGuests = 1 } = {}) {
     super();
@@ -239,9 +245,11 @@ export class Host extends Connection {
 
     this.peer.on("open", () => this.refreshStatus());
     this.peer.on("connection", (link) => {
-      if (this.maxGuests === 1) {
-        // The newcomer replaces the incumbent.
-        for (const old of [...this.links.values()]) this.drop(old);
+      // The same client on a new link (reload, reconnect) replaces its old
+      // one. Anyone else, over the cap, is told the session is full.
+      const twin = [...this.links.values()].find((old) => sameClient(old, link));
+      if (twin) {
+        this.drop(twin);
       } else if (this.links.size >= this.maxGuests) {
         link.on("open", () => {
           link.send({ type: "full" });
@@ -282,9 +290,9 @@ export class Host extends Connection {
   }
 
   // Removed before closing: close() emits "close" synchronously.
-  drop(link) {
+  drop(link, flush = false) {
     this.links.delete(link.peer);
-    link.close();
+    link.close(flush ? { flush: true } : undefined);
   }
 
   // To one guest when `to` is given, otherwise to all of them.
@@ -299,9 +307,18 @@ export class Host extends Connection {
     }
   }
 
-  close() {
-    for (const link of [...this.links.values()]) this.drop(link);
-    this.destroyPeer();
+  // `linger`: leaving on purpose. Flushed closes, and the peer kept for a
+  // second so a last message (`bye`) reaches the guests.
+  close({ linger = false } = {}) {
+    const had = this.links.size > 0;
+    for (const link of [...this.links.values()]) this.drop(link, linger);
+    if (linger && had) {
+      const peer = this.peer;
+      this.peer = null;
+      setTimeout(() => peer?.destroy(), 1000);
+    } else {
+      this.destroyPeer();
+    }
     this.setStatus("idle");
   }
 }

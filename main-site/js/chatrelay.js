@@ -22,6 +22,15 @@ export function parseBannedPids(raw) {
   return list.map(validPlayerId).filter(Boolean).slice(-BANNED_PIDS_CAP);
 }
 
+// The seat a returning guest owns (seat 0 is the host): the same player id,
+// else the same client key unless the seat knows a different player id. -1
+// when none, so a newcomer never takes over another player's seat.
+export function findSeat(seats, cid, pid) {
+  return seats.findIndex(
+    (s, i) => i > 0 && ((pid && s.pid === pid) || (cid && s.cid === cid && (!s.pid || s.pid === pid)))
+  );
+}
+
 export function makeChatRelay() {
   const limit = makeRateLimit();
   const peers = new Set();
