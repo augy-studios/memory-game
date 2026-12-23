@@ -11,6 +11,7 @@ the files are served as they are, and `api/` holds the serverless functions.
 | `manifest.json` | PWA manifest. |
 | `css/theme.css` | The uwuapps theme, verbatim from `docs/uwuapps-theme.md`, time-based mode included. |
 | `css/style.css` | Layout, the cards, the tray. Fixed-meaning colours (card face, QR) are tokens at the top. |
+| `css/liquid-glass.css` | The liquid glass, unchanged from the spec. |
 | `js/` | ES modules, below. |
 | `api/` | The API and the relay credentials, below. |
 | `tiles/` | The pictures, one folder per pack. |
@@ -18,6 +19,15 @@ the files are served as they are, and `api/` holds the serverless functions.
 | `vendor/` | three.js 0.186.1 (MIT) and PeerJS 1.5.4 (MIT), served from here so they are precached. PeerJS's default TURN servers are taken out; see *Party games*. |
 | `fonts/` | Jua, self-hosted, with its licence. |
 | `images/` | Manifest screenshots. |
+
+## Liquid glass
+
+The header, the full screen tray, the dialogs and the chat are liquid glass, to
+`docs/liquid-glass-spec.md` at the repo root: they bend the page behind them
+in Chromium, and are frosted with lit edges elsewhere. The cards are content,
+so they stay plain. `js/glass-page.js` and `css/liquid-glass.css` are copied
+from the spec unchanged; `js/glass.js` says what is glass here. Graphics Low in
+Settings brings back the frosted glass.
 
 ## js
 
@@ -37,6 +47,7 @@ the API imports them, so the browser and the server always agree on a game.
 | `p2p.js` | Pairing over PeerJS, from `docs/STUN-p2p-spec.md`, with the TURN fallback of `docs/CFTURN-p2p-spec.md`. |
 | `party.js` | Party games on top of `p2p.js`: hosting, joining, the lobby, taking turns, races, the messages. |
 | `racecore.js` | The rules of a race with no page attached: what progress and snapshots from other devices are believed, the standings, when a race is over. Pure, and tested by `scripts/test-race.mjs`. |
+| `glass.js`, `glass-page.js` | What is liquid glass here, and the script that draws it. |
 | `qr.js` | QR encoder for the join link, from uwuPromptr, so it works offline. |
 | `fullscreen.js` | Full screen, and the header turning into the Edge Tray. |
 | `api.js`, `leaderboard.js`, `settings.js` | The API client, and the leaderboard and settings windows, after MRT Station Guesser's. |

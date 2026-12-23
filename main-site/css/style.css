@@ -1177,3 +1177,46 @@ code {
     border-radius: 18px;
   }
 }
+
+/* ---- Liquid glass, per docs/liquid-glass-spec.md. js/glass.js says what is glass. ---- */
+
+/* The cards and the replay's controls are content: plain surfaces. */
+.card.glass,
+.noscript.glass,
+.replay-bar.glass {
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* The chat button keeps its brand colour. */
+.chat-btn { --lens-tint: color-mix(in srgb, var(--brand) 65%, transparent); }
+
+/* The tray's buttons unroll as before, with the lens's own transition on top. */
+.liquid-glass.is-full .topbar-actions > .icon-btn {
+  transition:
+    opacity calc(var(--tray-time) * 0.8) ease,
+    translate var(--tray-time) var(--tray-ease),
+    scale var(--tray-time) var(--tray-ease),
+    transform 0.15s ease,
+    background-color 0.15s ease;
+  transition-delay: calc(var(--i, 0) * 18ms), calc(var(--i, 0) * 18ms), calc(var(--i, 0) * 18ms), 0s, 0s;
+}
+.liquid-glass.is-full .topbar.collapsed .topbar-actions > .icon-btn { transition-delay: 0s; }
+.liquid-glass.is-full .tray-tab { transition: border-radius var(--tray-time) var(--tray-ease), scale 0.35s ease; }
+
+/* A busy board can sit behind a dialog, so its muted labels take the stronger shade. */
+.liquid-glass .modal[data-lens] { --muted: var(--muted-strong); }
+
+/* Dimming only: a blur or a fade here would leave the dialog's glass nothing to bend. */
+.liquid-glass .modal-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background-color 0.2s ease, visibility 0s linear 0s;
+}
+.liquid-glass .modal-backdrop.hidden {
+  opacity: 1;
+  background-color: transparent;
+  transition: background-color 0.18s ease, visibility 0s linear 0.18s;
+}

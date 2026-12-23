@@ -8,6 +8,12 @@ their own device: ranked races, or taking turns on one shared board. A PWA: once
 
 Live at <https://memy.uwuapps.org>.
 
+## Liquid glass
+
+The header, full screen tray, dialogs and chat are liquid glass, with a High
+and Low graphics setting in Settings. How it works and how it is fitted:
+[docs/liquid-glass-spec.md](docs/liquid-glass-spec.md).
+
 ## What runs where
 
 | Part | Runs on |

@@ -65,6 +65,7 @@
 
     <!-- Jua is self-hosted, so the first offline visit has it too. -->
     <link rel="preload" href="/fonts/jua-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/css/liquid-glass.css">
     <link rel="stylesheet" href="/css/theme.css">
     <link rel="stylesheet" href="/css/style.css">
     <meta name="theme-color" content="#ccffcc" />
@@ -544,6 +545,13 @@
             </div>
             <p id="limitNote" class="mode-note"></p>
             <p class="mode-note">Running out ends the game, keeping the points so far. Scores 110%, 125% or 150%. Game options apply from the next game.</p>
+
+            <p class="modal-section-label">Graphics</p>
+            <div class="mode-toggle" role="group" aria-label="Graphics quality">
+                <button class="mode-btn" type="button" data-glass-quality="high" aria-pressed="true">High</button>
+                <button class="mode-btn" type="button" data-glass-quality="low" aria-pressed="false">Low</button>
+            </div>
+            <p class="mode-note">High is liquid glass. Low is plain frosted glass, for a slower device.</p>
         </div>
     </div>
 
@@ -591,6 +599,7 @@
     </section>
 
     <script type="module" src="/js/app.js"></script>
+    <script type="module" src="/js/glass.js"></script>
 </body>
 
 </html>
