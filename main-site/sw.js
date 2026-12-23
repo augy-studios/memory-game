@@ -39,7 +39,7 @@
 //    cached TURN credentials (docs/CFTURN-p2p-spec.md) are a spending token
 //    that expires.
 
-const VERSION = "uwumemy-v16";
+const VERSION = "uwumemy-v17";
 
 const SHELL = `uwumemy-shell-${VERSION}`;
 
@@ -90,6 +90,7 @@ const PRECACHE = [
   "/js/fullscreen.js",
   "/js/game.js",
   "/js/glass.js",
+  "/js/glass-blobs.js",
   "/js/glass-page.js",
   "/js/icons.js",
   "/js/leaderboard.js",
